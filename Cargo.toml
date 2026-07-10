@@ -1,0 +1,20 @@
+[package]
+name = "imodfile"
+version = "0.1.0"
+edition = "2024"
+description = "A pure-Rust IMOD model file decoder/encoder"
+license = "MIT"
+repository = "https://github.com/user/imodfile"
+rust-version = "1.85"
+
+[dependencies]
+thiserror = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "deny"
