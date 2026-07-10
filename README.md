@@ -1,42 +1,59 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://bio3d.colorado.edu/imod/taglines/imod-dark.svg">
-  <img alt="imodfile" src="https://bio3d.colorado.edu/imod/taglines/imod-light.svg" height="80">
-</picture>
-
 # imodfile
 
-**Pure-Rust decoder/encoder for IMOD model files** — read, write, and inspect
-`.mod` files used by the [IMOD](https://bio3d.colorado.edu/imod/) electron
-microscopy toolkit.
+**Decode, encode, and inspect IMOD model files — from Rust and Python.**
+Read and write `.mod` files used by the [IMOD](https://bio3d.colorado.edu/imod/)
+electron microscopy toolkit, in both binary and ASCII formats.
 
-[![Crates.io][crates-badge]][crates-url]
-[![Documentation][docs-badge]][docs-url]
-[![MIT licensed][mit-badge]][mit-url]
-
-[crates-badge]: https://img.shields.io/crates/v/imodfile.svg
-[crates-url]: https://crates.io/crates/imodfile
-[docs-badge]: https://img.shields.io/docsrs/imodfile
-[docs-url]: https://docs.rs/imodfile
-[mit-badge]: https://img.shields.io/badge/license-MIT-blue.svg
-[mit-url]: https://github.com/elemeng/imodfile/blob/main/LICENSE
+<p>
+  <a href="https://crates.io/crates/imodfile"><img src="https://img.shields.io/crates/v/imodfile.svg" alt="Crates.io"></a>
+  <a href="https://docs.rs/imodfile"><img src="https://img.shields.io/docsrs/imodfile" alt="Documentation"></a>
+  <a href="https://github.com/elemeng/imodfile/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT licensed"></a>
+</p>
 
 ---
 
-## Quick start
+## Install
+
+### Rust crate
+
+```bash
+cargo add imodfile
+# or add to Cargo.toml: imodfile = "0.1"
+```
+
+### Python package
+
+```bash
+pip install git+https://github.com/elemeng/imodfile.git
+
+# Or build from source:
+pip install maturin
+maturin build --features python
+pip install target/wheels/imodfile-*.whl
+```
+
+### CLI tool
+
+```bash
+cargo install imodfile
+```
+
+---
+
+## Quick start (Rust)
 
 ```rust,no_run
 use imodfile::Imod;
 
-// Load a model (auto-detects binary vs ASCII)
 let model = Imod::load("cells.mod").unwrap();
 println!("{} objects, {} views", model.obj.len(), model.view.len());
 
-// Iterate over every point with context
+// Iterate over every point with indices
 for (oi, ci, pi, pt) in model.points() {
     println!("[obj {oi}][cont {ci}][pt {pi}]  {} {} {}", pt.x, pt.y, pt.z);
 }
 
-// Write points to a text file (one `x y z` per line)
+// Dump all points as text
 model.save_points("points.txt").unwrap();
 
 // Save back as binary or ASCII (chosen by extension)
@@ -44,42 +61,89 @@ model.save("output.mod").unwrap();
 model.save("output.txt").unwrap();
 ```
 
+## Quick start (Python)
+
+```python
+import imodfile
+import numpy as np
+
+model = imodfile.load("cells.mod")
+print(model.name, model.image_size)
+
+for obj in model.objects:
+    for cont in obj.contours:
+        pts = cont.points                 # (N, 3) float32 array
+        xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
+
+# Create new objects and contours
+obj = model.add_object()
+obj.name = "mitochondria"
+obj.color = (1.0, 0.0, 0.0)
+
+cont = obj.add_contour()
+cont.points = np.array([[0,0,0],[1,0,0],[0,1,0]], dtype=np.float32)
+
+model.save("output.mod")
+model.save("output.txt")          # ASCII format
+model.save_points("points.txt")   # point dump
+```
+
 ## Key types
 
 | Type | Description |
 |------|-------------|
-| [`Imod`] | Top-level model — image dimensions, transforms, views, objects |
-| [`Iobj`] | A named object with colour, material, contours, and meshes |
-| [`Icont`] | A contour — open or closed series of [`Ipoint`]s |
-| [`Imesh`] | Triangle/quad mesh with vertex and index lists |
+| [`Imod`] / `Model` | Top-level model — image dimensions, transforms, views, objects |
+| [`Iobj`] / `Object` | A named object with colour, material, contours, and meshes |
+| [`Icont`] / `Contour` | A contour — open or closed series of [`Ipoint`]s |
+| [`Imesh`] / `Mesh` | Triangle/quad mesh with vertex and index lists |
 | [`Ipoint`] | Single 3-D coordinate `{ x, y, z }` |
-| [`Iview`] | Camera/view configuration |
 
-## Reading
+## Rust API
 
-| API | Description |
-|-----|-------------|
-| `Imod::load(path)` | Open by path, auto-detect binary vs ASCII |
-| `read_binary(&mut reader)` | From any `Read + Seek` (binary format) |
-| `read_ascii(&mut reader)` | From any `Read` (ASCII format) |
+| Use case | API |
+|----------|-----|
+| Load a file | `Imod::load(path)` — auto-detects binary vs ASCII |
+| Save a file | `model.save(path)` — binary, or ASCII if path ends with `.txt` |
+| Iterate points | `model.points()` → `(obj, cont, pt, &Ipoint)` |
+| Format as text | `model.to_points()` → `String` |
+| Write to writer | `model.write_points(&mut writer)` |
+| Low-level read | `read_binary(&mut reader)` / `read_ascii(&mut reader)` |
+| Low-level write | `write_binary(&mut writer, &model)` / `write_ascii(...)` |
 
-## Writing
+## Python API
 
-| API | Description |
-|-----|-------------|
-| `model.save(path)` | Write to path; binary unless extension is `.txt`/`.ascii` |
-| `model.save_points(path)` | Write contour points to a text file |
-| `model.write_points(&mut writer)` | Stream points to any `Write` impl |
-| `write_binary(&mut writer, &model)` | Write to any `Write + Seek` (binary) |
-| `write_ascii(&mut writer, &model)` | Write to any `Write` (ASCII) |
+| Python | What it does |
+|--------|-------------|
+| `imodfile.load(path)` → `Model` | Load a file (auto-detect format) |
+| `model.save(path)` | Save (binary, or ASCII if `.txt`) |
+| `model.objects` → `list[Object]` | All objects |
+| `obj.contours` → `list[Contour]` | All contours in an object |
+| `cont.points` → `ndarray(N, 3)` | Point coordinates (read/write) |
+| `cont.surface`, `cont.time`, `cont.flags` | Contour metadata (read/write) |
+| `obj.add_contour()` → `Contour` | Create a new contour |
+| `model.add_object()` → `Object` | Create a new object |
 
-## Accessing points
+### Build
 
-| API | Yields | Notes |
-|-----|--------|-------|
-| `model.points()` | `(obj, cont, pt, &Ipoint)` | Zero-allocation iterator over all points in the model |
-| `obj.points()` | `(cont, pt, &Ipoint)` | Zero-allocation iterator over all points in one object |
-| `model.to_points()` | `String` | Formatted text — one `x y z` per line, contours separated by blank lines |
+```bash
+pip install maturin
+maturin develop --features python    # develop mode
+maturin build --features python      # or build a wheel
+```
+
+The `.pyi` stub is bundled automatically for IDE autocomplete.
+
+> **Note:** Set `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1` if your Python is newer than PyO3's max supported version.
+
+## CLI
+
+```text
+imodfile <input.mod>                     # dump model info
+imodfile <input.mod> <output.mod>        # copy / convert
+imodfile <input.mod> output.txt          # convert to ASCII
+imodfile <input.mod> output.txt --points # extract point coordinates
+imodfile <input.mod> --points            # print points to stdout
+```
 
 ## Format support
 
@@ -93,29 +157,17 @@ All chunk types are supported: objects, contours, meshes, materials, clip planes
 labels, point sizes, views, slicer angles, reference transforms, meshing
 parameters, and general-purpose storage.
 
-## CLI
-
-The `imodfile` binary doubles as a command-line tool:
-
-```text
-imodfile <input.mod>                     # dump model info
-imodfile <input.mod> <output.mod>        # copy / convert
-imodfile <input.mod> output.txt          # convert to ASCII
-imodfile <input.mod> output.txt --points # extract point coordinates
-imodfile <input.mod> --points            # print points to stdout
-```
-
 ## Modules
 
-| Module | Contents |
-|--------|----------|
-| [`model`] | All data types — `Imod`, `Iobj`, `Icont`, `Imesh`, `Ipoint`, ... |
-| [`binary`] | Low-level binary reader and writer |
-| [`ascii`] | Low-level ASCII reader and writer |
-| [`chunk_ids`] | 4-byte magic constants for the binary format |
+| Crate module | Contents |
+|--------------|----------|
+| [`model`] | Data types — `Imod`, `Iobj`, `Icont`, `Imesh`, `Ipoint`, ... |
+| [`binary`] | Binary format reader and writer |
+| [`ascii`] | ASCII format reader and writer |
+| [`chunk_ids`] | 4-byte magic constants |
 | [`error`] | `ImodError` / `ImodResult` |
 | [`store`] | General-purpose storage helpers |
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+MIT
