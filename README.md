@@ -266,4 +266,4 @@ round-trip correctness across randomly generated models.
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE) for the full text.
