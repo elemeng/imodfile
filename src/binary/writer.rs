@@ -88,7 +88,7 @@ impl<T: Write + Seek> WriteImod for T {}
 ///
 /// # Errors
 ///
-/// Returns [`ImodError::Io`] if the write fails.
+/// Returns [`crate::error::ImodError::Io`] if the write fails.
 pub fn write_binary<W: Write + Seek>(writer: &mut W, model: &Imod) -> ImodResult<()> {
     // Set writing flags (same as C imodel_write: mod->flags |= IMODF_MAT1_IS_BYTES | ...)
     let write_flags = model.flags

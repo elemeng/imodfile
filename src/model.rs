@@ -879,9 +879,9 @@ impl Imod {
     ///
     /// # Errors
     ///
-    /// Returns [`ImodError::Io`] if the file cannot be opened,
-    /// [`ImodError::InvalidMagic`] if the format is not recognised,
-    /// or [`ImodError::CorruptData`] if the file is truncated or malformed.
+    /// Returns [`crate::error::ImodError::Io`] if the file cannot be opened,
+    /// [`crate::error::ImodError::InvalidMagic`] if the format is not recognised,
+    /// or [`crate::error::ImodError::CorruptData`] if the file is truncated or malformed.
     pub fn load(path: &str) -> crate::error::ImodResult<Self> {
         let file = std::fs::File::open(path).map_err(|e| {
             crate::error::ImodError::Io(std::io::Error::new(
@@ -915,7 +915,7 @@ impl Imod {
     ///
     /// # Errors
     ///
-    /// Returns [`ImodError::Io`] if the file cannot be created or written.
+    /// Returns [`crate::error::ImodError::Io`] if the file cannot be created or written.
     pub fn save(&self, path: &str) -> crate::error::ImodResult<()> {
         let file = std::fs::File::create(path).map_err(|e| {
             crate::error::ImodError::Io(std::io::Error::new(

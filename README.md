@@ -119,6 +119,36 @@ The test suite covers:
 The CI pipeline (GitHub Actions) runs all Rust tests, clippy (zero-warnings enforced), Python
 bindings build + pytest, and documentation build on every push and pull request.
 
+## Data model
+
+```text
+Imod  (top-level model)
+ ├── name, flags, pixsize, units
+ ├── obj: Vec<Iobj>
+ │    ├── Iobj  (object)
+ │    │   ├── name, color, flags, drawmode
+ │    │   ├── cont: Vec<Icont>
+ │    │   │   └── Icont  (contour)
+ │    │   │       ├── pts: Vec<Ipoint>  ← 3-D coordinates
+ │    │   │       ├── sizes, flags, time, surf
+ │    │   │       └── label, store
+ │    │   ├── mesh: Vec<Imesh>
+ │    │   │   └── Imesh  (mesh)
+ │    │   │       ├── vert: Vec<Ipoint>
+ │    │   │       ├── list: Vec<i32>  (indices + sentinels)
+ │    │   │       └── flag, time, surf
+ │    │   ├── clips: IclipPlanes
+ │    │   ├── label, mesh_param
+ │    │   └── store: Istore
+ │    └── ...
+ ├── view: Vec<Iview>     (camera positions)
+ ├── slicer_angles: Vec<SlicerAngles>
+ ├── ref_image: Option<IrefImage>
+ └── store: Istore
+
+Ipoint { x: f32, y: f32, z: f32 }
+```
+
 ## Key types
 
 | Type | Description |
@@ -181,6 +211,37 @@ parameters, and general-purpose storage.
 The binary parser is fuzz-tested via `cargo-fuzz` for crash-resistant handling of
 arbitrary or corrupted input. Property-based tests with `proptest` verify write→read
 round-trip correctness across randomly generated models.
+
+## Read/write flow
+
+```text
+               ┌──────────────────┐
+               │  imodfile crate  │
+               └───────┬──────────┘
+                       │
+            ┌──────────┴──────────┐
+            ▼                     ▼
+    ┌───────────────┐    ┌───────────────┐
+    │  Imod::load()  │    │  Imod::save()  │
+    │    / read()    │    │    / write()   │
+    └───────┬───────┘    └───────┬───────┘
+            │                     │
+    ┌───────┴───────┐    ┌───────┴───────┐
+    │  detect       │    │  path ends    │
+    │  format       │    │  with .txt?   │
+    └───────┬───────┘    └───────┬───────┘
+            │                     │
+    ┌───────┴───────┐    ┌───────┴───────┐
+    ▼               ▼    ▼               ▼
+ ┌──────┐    ┌──────────┐ ┌──────────┐    ┌──────┐
+ │binary│    │  ASCII   │ │  ASCII   │    │binary│
+ │reader│    │  reader  │ │  writer  │    │writer│
+ └──────┘    └──────────┘ └──────────┘    └──────┘
+      │            │            │              │
+      ▼            ▼            ▼              ▼
+   .mod file   .txt file    .txt file      .mod file
+   (binary)    (ASCII)      (ASCII)        (binary)
+```
 
 ## Modules
 
