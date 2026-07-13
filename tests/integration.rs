@@ -681,3 +681,115 @@ fn test_write_then_read_identical_model() {
     assert!((model2.obj[2].cont[0].pts[2].z - 900.0).abs() < 1e-5);
     assert!((model2.obj[2].green - 1.0).abs() < 1e-5);
 }
+
+/// Helper: build a minimal V0.1 binary byte buffer in memory.
+fn build_v01_binary(objects: &[(i32, &[&[Ipoint]])]) -> Vec<u8> {
+    let mut buf = Vec::new();
+
+    // Magic + version
+    buf.extend_from_slice(b"IMOD");
+    buf.extend_from_slice(b"V0.1");
+
+    // Name (128 bytes padded)
+    let mut name = [0u8; 128];
+    name[..10].copy_from_slice(b"V01-Model\0");
+    buf.extend_from_slice(&name);
+
+    // 9 header ints: xmax, ymax, zmax, objsize, flags, drawmode, mousemode, black, white
+    let objsize = objects.len() as i32;
+    for &v in &[100i32, 200, 50, objsize, 0, 1, 0, 0, 255] {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    // 3 floats: xoffset, yoffset, zoffset
+    for &v in &[0.0f32, 0.0, 0.0] {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    for &(contsize, contours) in objects {
+        // OBJT chunk tag (no size field in V0.1)
+        buf.extend_from_slice(b"OBJT");
+
+        // Object name (128 bytes)
+        let mut oname = [0u8; 128];
+        oname[..7].copy_from_slice(b"Obj-V01");
+        buf.extend_from_slice(&oname);
+
+        // 4 extra ints: contsize, flags, axis, drawmode
+        for &v in &[contsize, 0i32, 0, 1] {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        // 3 floats: red, green, blue
+        for &v in &[0.0f32, 1.0, 0.0] {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+        // pdrawsize, linewidth, trans, meshsize
+        for &v in &[3i32, 1, 0, 0] {
+            buf.extend_from_slice(&v.to_be_bytes());
+        }
+
+        for pts in contours {
+            // CONT chunk tag
+            buf.extend_from_slice(b"CONT");
+
+            // 4 ints header: psize + 3 unused
+            let psize = pts.len() as i32;
+            for &v in &[psize, 0i32, 0, 0] {
+                buf.extend_from_slice(&v.to_be_bytes());
+            }
+
+            // PNTS marker
+            buf.extend_from_slice(b"PNTS");
+
+            // Points: psize * 3 floats
+            for pt in *pts {
+                buf.extend_from_slice(&pt.x.to_be_bytes());
+                buf.extend_from_slice(&pt.y.to_be_bytes());
+                buf.extend_from_slice(&pt.z.to_be_bytes());
+            }
+        }
+    }
+
+    buf
+}
+
+#[test]
+fn test_v01_binary_read() {
+    let pts0 = [Ipoint { x: 1.0, y: 2.0, z: 3.0 }, Ipoint { x: 4.0, y: 5.0, z: 6.0 }];
+    let pts1 = [Ipoint { x: 10.0, y: 20.0, z: 30.0 }];
+    let contours: &[&[Ipoint]] = &[&pts0, &pts1];
+    let objects = &[(2i32, contours)];
+    let data = build_v01_binary(objects);
+
+    let model = read_binary(&mut Cursor::new(&data)).expect("read V0.1");
+    assert_eq!(model.name, "V01-Model");
+    assert_eq!(model.xmax, 100);
+    assert_eq!(model.ymax, 200);
+    assert_eq!(model.zmax, 50);
+    assert_eq!(model.objsize, 1);
+    assert_eq!(model.obj.len(), 1);
+
+    let obj = &model.obj[0];
+    assert_eq!(obj.name, "Obj-V01");
+    assert_eq!(obj.contsize, 2);
+    assert_eq!(obj.cont.len(), 2);
+    assert!((obj.green - 1.0).abs() < 1e-5);
+
+    // First contour: 2 points
+    let c0 = &obj.cont[0];
+    assert_eq!(c0.psize, 2);
+    assert_eq!(c0.pts.len(), 2);
+    assert!((c0.pts[0].x - 1.0).abs() < 1e-5);
+    assert!((c0.pts[0].y - 2.0).abs() < 1e-5);
+    assert!((c0.pts[0].z - 3.0).abs() < 1e-5);
+    assert!((c0.pts[1].x - 4.0).abs() < 1e-5);
+    assert!((c0.pts[1].y - 5.0).abs() < 1e-5);
+    assert!((c0.pts[1].z - 6.0).abs() < 1e-5);
+
+    // Second contour: 1 point
+    let c1 = &obj.cont[1];
+    assert_eq!(c1.psize, 1);
+    assert_eq!(c1.pts.len(), 1);
+    assert!((c1.pts[0].x - 10.0).abs() < 1e-5);
+    assert!((c1.pts[0].y - 20.0).abs() < 1e-5);
+    assert!((c1.pts[0].z - 30.0).abs() < 1e-5);
+}
