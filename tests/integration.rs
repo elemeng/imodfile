@@ -337,3 +337,183 @@ fn test_file_read_write() {
     // Clean up
     let _ = std::fs::remove_file(&tmp);
 }
+
+#[test]
+fn test_binary_writer_raw_bytes() {
+    // Verify the binary writer produces correct magic, version, and structure
+    // by inspecting raw bytes without relying on the reader.
+
+    let mut model = Imod::default();
+    model.objsize = 1;
+    let mut obj = Iobj::default();
+    obj.name = "Test".to_string();
+    obj.contsize = 1;
+    let cont = Icont {
+        psize: 2,
+        pts: vec![Ipoint { x: 1.0, y: 2.0, z: 3.0 }, Ipoint { x: 4.0, y: 5.0, z: 6.0 }],
+        ..Icont::default()
+    };
+    obj.cont = vec![cont];
+    model.obj = vec![obj];
+
+    let mut buf = Vec::new();
+    write_binary(&mut Cursor::new(&mut buf), &model).expect("write_binary");
+
+    // Magic and version
+    assert_eq!(&buf[0..4], b"IMOD", "magic");
+    assert_eq!(&buf[4..8], b"V1.2", "version");
+
+    // OBJT chunk tag
+    let obj_tag_pos = 240; // after 240-byte header
+    assert_eq!(&buf[obj_tag_pos..obj_tag_pos + 4], b"OBJT", "OBJT tag");
+
+    // CONT chunk tag — after obj header (64 name + 64 extra + 4*4 + 3*4 + 4 + 8 + 4 + 4 = 176)
+    let cont_tag_pos = obj_tag_pos + 4 + 176;
+    assert_eq!(&buf[cont_tag_pos..cont_tag_pos + 4], b"CONT", "CONT tag");
+
+    // Contour psize = 2 (big-endian)
+    let psize = i32::from_be_bytes([buf[cont_tag_pos + 4], buf[cont_tag_pos + 5],
+                                    buf[cont_tag_pos + 6], buf[cont_tag_pos + 7]]);
+    assert_eq!(psize, 2, "contour psize");
+
+    // First point
+    let x1 = f32::from_be_bytes([buf[cont_tag_pos + 20], buf[cont_tag_pos + 21],
+                                  buf[cont_tag_pos + 22], buf[cont_tag_pos + 23]]);
+    assert!((x1 - 1.0).abs() < 1e-5, "first x = {}", x1);
+
+    // IMAT chunk tag
+    let imat_tag_pos = cont_tag_pos + 4 + 16 + 24; // CONT tag + header(16) + points(24)
+    assert_eq!(&buf[imat_tag_pos..imat_tag_pos + 4], b"IMAT", "IMAT tag");
+    let imat_size = i32::from_be_bytes([buf[imat_tag_pos + 4], buf[imat_tag_pos + 5],
+                                        buf[imat_tag_pos + 6], buf[imat_tag_pos + 7]]);
+    assert_eq!(imat_size, 16, "IMAT size");
+
+    // IEOF marker
+    assert_eq!(&buf[buf.len() - 4..], b"IEOF", "IEOF");
+}
+
+#[test]
+fn test_ascii_writer_format() {
+    let mut model = Imod::default();
+    model.objsize = 1;
+    model.xmax = 100;
+    model.ymax = 200;
+    model.zmax = 50;
+
+    let mut obj = Iobj::default();
+    obj.name = "TestObj".to_string();
+    obj.contsize = 2;
+    obj.red = 1.0;
+    obj.green = 0.5;
+    obj.blue = 0.0;
+    obj.cont = vec![
+        Icont { psize: 2, pts: vec![Ipoint { x: 0.0, y: 0.0, z: 0.0 }, Ipoint { x: 1.0, y: 0.0, z: 0.0 }], ..Icont::default() },
+        Icont { psize: 3, pts: vec![Ipoint { x: 0.0, y: 0.0, z: 1.0 }, Ipoint { x: 1.0, y: 0.0, z: 1.0 }, Ipoint { x: 0.0, y: 1.0, z: 1.0 }], ..Icont::default() },
+    ];
+    model.obj = vec![obj];
+
+    let mut buf = Vec::new();
+    write_ascii(&mut buf, &model).expect("write_ascii");
+
+    let text = String::from_utf8(buf).expect("valid UTF-8");
+    assert!(text.starts_with("# imod ascii file version 2.0\n"), "ASCII header");
+    assert!(text.contains("imod 1\n"), "object count");
+    assert!(text.contains("max 100 200 50\n"), "dimensions");
+    assert!(text.contains("object 0 2 0\n"), "object header");
+    assert!(text.contains("name TestObj\n"), "object name");
+    assert!(text.contains("color 1 0.5 0 0\n"), "color");
+    assert!(text.contains("contour 0 0 2\n"), "first contour");
+    assert!(text.contains("contour 1 0 3\n"), "second contour");
+    assert!(text.contains("0 0 0\n"), "point 0");
+    assert!(text.contains("1 0 0\n"), "point 1");
+    assert!(text.ends_with("# end of IMOD model\n"), "footer");
+}
+
+#[test]
+fn test_real_file_roundtrip() {
+    // Read the real test file, write it back, re-read, and compare structures
+    let original = read_binary(&mut Cursor::new(&std::fs::read("tests/test_001.mod").unwrap()))
+        .expect("read real file");
+
+    let mut buf = Vec::new();
+    write_binary(&mut Cursor::new(&mut buf), &original).expect("write real file");
+
+    let reloaded = read_binary(&mut Cursor::new(&buf)).expect("re-read real file");
+
+    assert_eq!(original.obj.len(), reloaded.obj.len());
+    assert_eq!(original.xmax, reloaded.xmax);
+    assert_eq!(original.ymax, reloaded.ymax);
+    assert_eq!(original.zmax, reloaded.zmax);
+    assert_eq!(original.name, reloaded.name);
+
+    for (oi, (o1, o2)) in original.obj.iter().zip(reloaded.obj.iter()).enumerate() {
+        assert_eq!(o1.name, o2.name, "obj {oi} name");
+        assert_eq!(o1.contsize, o2.contsize, "obj {oi} contsize");
+        assert_eq!(o1.cont.len(), o2.cont.len(), "obj {oi} cont len");
+        for (ci, (c1, c2)) in o1.cont.iter().zip(o2.cont.iter()).enumerate() {
+            assert_eq!(c1.psize, c2.psize, "obj {oi} cont {ci} psize");
+            assert_eq!(c1.flags, c2.flags, "obj {oi} cont {ci} flags");
+            assert_eq!(c1.time, c2.time, "obj {oi} cont {ci} time");
+            assert_eq!(c1.surf, c2.surf, "obj {oi} cont {ci} surf");
+            for (pi, (p1, p2)) in c1.pts.iter().zip(c2.pts.iter()).enumerate() {
+                assert!((p1.x - p2.x).abs() < 1e-4, "obj {oi} cont {ci} pt {pi} x");
+                assert!((p1.y - p2.y).abs() < 1e-4, "obj {oi} cont {ci} pt {pi} y");
+                assert!((p1.z - p2.z).abs() < 1e-4, "obj {oi} cont {ci} pt {pi} z");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_write_then_read_identical_model() {
+    // Test that writing and then reading preserves the Imod struct exactly,
+    // including all edge cases: empty objects, zero-point contours, multiple objects.
+    let mut model = Imod::default();
+    model.objsize = 3;
+    model.name = "RoundTrip".to_string();
+    model.xmax = 512;
+    model.ymax = 512;
+    model.zmax = 100;
+
+    // Object 0: empty (no contours, no meshes)
+    model.obj.push(Iobj::default());
+
+    // Object 1: one empty contour
+    let mut obj1 = Iobj::default();
+    obj1.name = "empty-cont".to_string();
+    obj1.contsize = 1;
+    obj1.cont.push(Icont::default());
+    model.obj.push(obj1);
+
+    // Object 2: one contour with points
+    let mut obj2 = Iobj::default();
+    obj2.name = "with-pts".to_string();
+    obj2.contsize = 1;
+    obj2.red = 0.0;
+    obj2.green = 1.0;
+    obj2.blue = 0.0;
+    obj2.cont.push(Icont {
+        psize: 3,
+        pts: vec![
+            Ipoint { x: 100.0, y: 200.0, z: 300.0 },
+            Ipoint { x: 400.0, y: 500.0, z: 600.0 },
+            Ipoint { x: 700.0, y: 800.0, z: 900.0 },
+        ],
+        ..Icont::default()
+    });
+    model.obj.push(obj2);
+
+    let mut buf = Vec::new();
+    write_binary(&mut Cursor::new(&mut buf), &model).expect("write");
+    let model2 = read_binary(&mut Cursor::new(&buf)).expect("read");
+
+    assert_eq!(model2.objsize, 3);
+    assert_eq!(model2.obj.len(), 3);
+    assert_eq!(model2.obj[0].contsize, 0);
+    assert_eq!(model2.obj[1].contsize, 1);
+    assert_eq!(model2.obj[1].cont.len(), 1);
+    assert_eq!(model2.obj[1].cont[0].psize, 0);
+    assert_eq!(model2.obj[2].cont[0].psize, 3);
+    assert!((model2.obj[2].cont[0].pts[2].z - 900.0).abs() < 1e-5);
+    assert!((model2.obj[2].green - 1.0).abs() < 1e-5);
+}

@@ -9,15 +9,9 @@ pub enum ImodError {
     /// The file does not start with the expected IMOD magic bytes.
     #[error("not an IMOD model file (bad magic)")]
     InvalidMagic,
-    /// The IMOD file version is not supported.
-    #[error("unsupported IMOD version: {0}")]
-    UnsupportedVersion(u32),
     /// The file data is corrupt or unexpectedly truncated.
     #[error("corrupt IMOD data: {0}")]
     CorruptData(String),
-    /// Memory allocation failure.
-    #[error("out of memory")]
-    OutOfMemory,
 }
 
 /// Alias for `Result<T, ImodError>`.

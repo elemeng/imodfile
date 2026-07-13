@@ -348,6 +348,7 @@ impl Iobj {
     /// Iterate over every point in this object with its indices.
     ///
     /// Yields `(contour_index, point_index, &Ipoint)`.
+    #[must_use]
     pub fn points(&self) -> IobjPointsIter<'_> {
         IobjPointsIter {
             cont_idx: 0,
@@ -571,8 +572,6 @@ pub struct Imod {
 
 impl Default for Imod {
     fn default() -> Self {
-        let mut name = [0u8; 14];
-        name[..13].copy_from_slice(b"IMOD-NewModel");
         Imod {
             name: "IMOD-NewModel".to_string(),
             obj: Vec::new(),
@@ -626,6 +625,7 @@ impl Imod {
     ///     println!("obj {oi} cont {ci} pt {pi}: {} {} {}", pt.x, pt.y, pt.z);
     /// }
     /// ```
+    #[must_use]
     pub fn points(&self) -> ImodPointsIter<'_> {
         ImodPointsIter {
             obj_idx: 0,
@@ -709,7 +709,9 @@ impl Imod {
     ///
     /// Contours are separated by an empty row.  Each line is `x y z`.
     /// Scattered-point objects use the same format as regular contours.
+    #[must_use]
     pub fn to_points(&self) -> String {
+        use std::fmt::Write;
         let mut out = String::new();
         for obj in &self.obj {
             for (ci, cont) in obj.cont.iter().enumerate() {
@@ -717,7 +719,7 @@ impl Imod {
                     out.push('\n');
                 }
                 for pt in &cont.pts {
-                    out.push_str(&format!("{} {} {}\n", pt.x, pt.y, pt.z));
+                    let _ = writeln!(out, "{} {} {}", pt.x, pt.y, pt.z);
                 }
             }
         }

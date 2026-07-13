@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use numpy::PyReadonlyArray2;
+use numpy::{PyArrayMethods, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 use crate::model::*;
@@ -16,8 +16,9 @@ use crate::model::*;
 
 /// Build an (N, 3) float32 array from a slice of Ipoints.
 fn points_to_numpy<'py>(py: Python<'py>, pts: &[Ipoint]) -> Bound<'py, numpy::PyArray2<f32>> {
-    let rows: Vec<Vec<f32>> = pts.iter().map(|p| vec![p.x, p.y, p.z]).collect();
-    numpy::PyArray::from_vec2(py, &rows).expect("shape (N,3)")
+    let flat: Vec<f32> = pts.iter().flat_map(|p| [p.x, p.y, p.z]).collect();
+    let arr1 = numpy::PyArray::from_vec(py, flat);
+    arr1.reshape([pts.len(), 3]).expect("shape (N, 3)")
 }
 
 // ─── Model ───────────────────────────────────────────────────────────────────

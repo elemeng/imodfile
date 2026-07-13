@@ -1,7 +1,9 @@
 //! Four-byte chunk IDs used in the IMOD binary format — all UPPERCASE.
 //!
-//! The C code defines: `#define MakeID(c1,c2,c3,c4) ((u32)(c1) | ((u32)(c2)<<8) | ((u32)(c3)<<16) | ((u32)(c4)<<24))`
-//! All values are stored big-endian in the file.
+//! The C code defines MakeID as ``c1 | c2<<8 | c3<<16 | c4<<24`` (little-endian
+//! interpretation).  Our `make_id` uses the reverse shift to produce the same
+//! ASCII bytes when written big-endian — e.g. ``make_id(b'I', b'M', b'O', b'D')``
+//! gives ``0x494d4f44``, stored on disk as the ASCII bytes ``IMOD``.
 
 /// Helper to build a 4-char chunk ID (big-endian storage, as per IMOD spec).
 const fn make_id(a: u8, b: u8, c: u8, d: u8) -> u32 {

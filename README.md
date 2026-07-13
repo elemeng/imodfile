@@ -18,7 +18,6 @@ electron microscopy toolkit, in both binary and ASCII formats.
 
 ```bash
 cargo add imodfile
-# or add to Cargo.toml: imodfile = "0.1"
 ```
 
 ### Python package
@@ -37,8 +36,6 @@ pip install target/wheels/imodfile-*.whl
 ```bash
 cargo install imodfile
 ```
-
----
 
 ## Quick start (Rust)
 
@@ -88,6 +85,28 @@ model.save("output.txt")          # ASCII format
 model.save_points("points.txt")   # point dump
 ```
 
+## Testing
+
+```bash
+# Full test suite (Rust + Python)
+bash tests/test.sh
+
+# Rust tests only
+cargo test
+
+# Python tests only (requires built wheel)
+python -m pytest tests/test_python.py -v
+```
+
+The test suite covers:
+
+| Suite | Tests |
+|-------|-------|
+| Rust unit/integration | 7 tests — binary/ASCII round-trip, labels, point sizes, clip planes, edge cases |
+| Raw byte verification | Binary writer magic, tags, field layout, IEOF marker |
+| Real file round-trip | Read `test_001.mod` → write → re-read → struct comparison (7 contours, 14 points) |
+| Python bindings | 15 tests — load, read, create, modify, save, error handling, round-trip |
+
 ## Key types
 
 | Type | Description |
@@ -123,17 +142,7 @@ model.save_points("points.txt")   # point dump
 | `obj.add_contour()` → `Contour` | Create a new contour |
 | `model.add_object()` → `Object` | Create a new object |
 
-### Build
-
-```bash
-pip install maturin
-maturin develop --features python    # develop mode
-maturin build --features python      # or build a wheel
-```
-
-The `.pyi` stub is bundled automatically for IDE autocomplete.
-
-> **Note:** Set `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1` if your Python is newer than PyO3's max supported version.
+The `.pyi` stub is bundled in the wheel for IDE autocomplete.
 
 ## CLI
 

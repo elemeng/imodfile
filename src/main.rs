@@ -12,7 +12,7 @@ fn main() {
     }
 
     let input_path = &args[1];
-    let output_path = args.get(2);
+    let output_path = args.get(2).filter(|p| !p.starts_with("--"));
     let to_ascii = args.contains(&"--ascii".to_string())
         || args.contains(&"--to-ascii".to_string());
     let is_ascii_input = args.contains(&"--ascii-in".to_string());
@@ -68,7 +68,12 @@ fn main() {
         }
     } else if dump_points {
         // Print points to stdout
-        print!("{}", model.to_points());
+        let pts = model.to_points();
+        if pts.is_empty() {
+            eprintln!("(no points)");
+        } else {
+            print!("{}", pts);
+        }
     } else {
         // No output file: print summary
         print_summary(&model);
