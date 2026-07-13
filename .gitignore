@@ -1,5 +1,11 @@
 # Rust build output
 /target
+fuzz/target/
+
+# Fuzz testing artifacts (cargo-fuzz)
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/coverage/
 
 # Editor / IDE
 *.swp
@@ -8,10 +14,31 @@
 .vscode/
 .idea/
 *.iml
+.history/
 
 # macOS
 .DS_Store
 
+# Windows
+Thumbs.db
+
 # Python
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+*.whl
+venv/
+.venv/
+
+# Rust tooling
+*.rs.bk
+
+# Coverage / profiling
+*.profraw
+lcov.info
+coverage/

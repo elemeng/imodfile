@@ -37,14 +37,27 @@ if [[ "$*" == *"--quick"* ]]; then DO_PYTHON=false; fi
 
 if $DO_RUST; then
     info "Rust build + tests"
-    cargo build 2>&1 | tail -1 || fail "cargo build failed"
+    cargo build 2>&1 || fail "cargo build failed"
     pass "cargo build — zero warnings"
 
-    cargo test 2>&1 | tail -3 || fail "cargo test failed"
+    info "Clippy"
+    cargo clippy --all-targets -- -D warnings 2>&1 || fail "clippy failed"
+    pass "cargo clippy — zero warnings"
+
+    cargo test 2>&1 || fail "cargo test failed"
     pass "cargo test — all pass"
+
+    info "Documentation"
+    cargo doc --no-deps 2>&1 | tail -1 || fail "cargo doc failed"
+    pass "cargo doc — builds cleanly"
+
+    info "Fuzz target"
+    cargo check --manifest-path fuzz/Cargo.toml 2>&1 | tail -1 || fail "fuzz check failed"
+    pass "fuzz target — compiles"
 
     # Real-file round-trip
     info "Real-file round-trip"
+    cargo build 2>&1 | tail -1
     ./target/debug/imodfile tests/test_001.mod /tmp/imodfile_rt.mod 2>&1 | tail -1
     diff <(./target/debug/imodfile tests/test_001.mod 2>&1) \
          <(./target/debug/imodfile /tmp/imodfile_rt.mod 2>&1) \
@@ -70,9 +83,9 @@ if $DO_PYTHON; then
     pass "wheel installed"
 
     info "Python tests"
-    # Use PYTHONPATH from env if set, otherwise default to uv-managed path
+    # Use PYTHONPATH from env if set, otherwise discover via Python itself
     if [ -z "${PYTHONPATH:-}" ]; then
-        export PYTHONPATH="/home/meng/.local/share/uv/tools/pip/lib64/python3.14/site-packages"
+        export PYTHONPATH=$(python3 -c "import site; print(':'.join(site.getsitepackages()))" 2>/dev/null || true)
     fi
     python3 -m pytest tests/test_python.py -v 2>&1 | tail -1 || fail "pytest failed"
     pass "all Python tests pass"

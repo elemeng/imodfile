@@ -113,23 +113,26 @@ pub fn read_binary<R: Read + Seek>(reader: &mut R) -> ImodResult<Imod> {
 }
 
 fn read_v01<R: Read + Seek>(reader: &mut R) -> ImodResult<Imod> {
-    let mut model = Imod::default();
-    model.name = reader.read_padded_string(IMOD_STRSIZE)?;
+    let name = reader.read_padded_string(IMOD_STRSIZE)?;
     let header_ints = reader.read_i32s(9)?;
-    model.xmax = header_ints[0];
-    model.ymax = header_ints[1];
-    model.zmax = header_ints[2];
-    model.objsize = header_ints[3];
-    model.flags = header_ints[4] as u32;
-    model.drawmode = header_ints[5];
-    model.mousemode = header_ints[6];
-    model.blacklevel = header_ints[7];
-    model.whitelevel = header_ints[8];
-
     let ofs = reader.read_f32s(3)?;
-    model.xoffset = ofs[0];
-    model.yoffset = ofs[1];
-    model.zoffset = ofs[2];
+
+    let mut model = Imod {
+        name,
+        xmax: header_ints[0],
+        ymax: header_ints[1],
+        zmax: header_ints[2],
+        objsize: header_ints[3],
+        flags: header_ints[4] as u32,
+        drawmode: header_ints[5],
+        mousemode: header_ints[6],
+        blacklevel: header_ints[7],
+        whitelevel: header_ints[8],
+        xoffset: ofs[0],
+        yoffset: ofs[1],
+        zoffset: ofs[2],
+        ..Imod::default()
+    };
 
     // V0.1: read n objects as V0.1 objects
     model.obj = Vec::with_capacity(model.objsize as usize);
@@ -144,8 +147,6 @@ fn read_v01<R: Read + Seek>(reader: &mut R) -> ImodResult<Imod> {
 fn read_object_v01<R: ReadImod>(reader: &mut R) -> ImodResult<Iobj> {
     // Skip chunks until we find ID_OBJT
     loop {
-        let pos__ = reader.seek(std::io::SeekFrom::Current(0)).unwrap_or(0);
-        eprintln!("  DBG chunk at pos {}", pos__);
         let id = reader.read_u32()?;
         if id == ID_OBJT {
             break;
@@ -154,39 +155,43 @@ fn read_object_v01<R: ReadImod>(reader: &mut R) -> ImodResult<Iobj> {
         reader.skip(size)?;
     }
 
-    let mut obj = Iobj::default();
-    obj.name = reader.read_padded_string(IMOD_STRSIZE)?;
+    let name = reader.read_padded_string(IMOD_STRSIZE)?;
 
     // extra layout: 0..3 = contsize, flags, axis, drawmode (rest zeroed)
     let extra_ints = reader.read_i32s(4)?;
-    obj.contsize = extra_ints[0];
-    obj.flags = extra_ints[1] as u32;
-    obj.axis = extra_ints[2];
-    obj.drawmode = extra_ints[3];
 
     let colors = reader.read_f32s(3)?;
-    obj.red = colors[0];
-    obj.green = colors[1];
-    obj.blue = colors[2];
 
-    obj.pdrawsize = reader.read_i32()?;
-    if obj.pdrawsize < 1 {
-        obj.pdrawsize = 1;
-    }
+    let pdrawsize_raw = reader.read_i32()?;
+    let pdrawsize = if pdrawsize_raw < 1 { 1 } else { pdrawsize_raw };
 
-    obj.linewidth = reader.read_i32()? as u8;
-    if obj.linewidth < 1 {
-        obj.linewidth = 1;
-    }
-    obj.linewidth2 = 1;
-    obj.symbol = 0;
-    obj.symsize = 3;
-    obj.linesty = 0;
-    obj.symflags = 0;
-    obj.sympad = 0;
+    let linewidth_raw = reader.read_i32()?;
+    let linewidth = if linewidth_raw < 1 { 1 } else { linewidth_raw as u8 };
 
-    obj.trans = reader.read_i32()? as u8;
-    obj.meshsize = reader.read_i32()?;
+    let trans = reader.read_i32()? as u8;
+    let meshsize = reader.read_i32()?;
+
+    let mut obj = Iobj {
+        name,
+        contsize: extra_ints[0],
+        flags: extra_ints[1] as u32,
+        axis: extra_ints[2],
+        drawmode: extra_ints[3],
+        red: colors[0],
+        green: colors[1],
+        blue: colors[2],
+        pdrawsize,
+        linewidth,
+        linewidth2: 1,
+        symbol: 0,
+        symsize: 3,
+        linesty: 0,
+        symflags: 0,
+        sympad: 0,
+        trans,
+        meshsize,
+        ..Iobj::default()
+    };
 
     // Read contours
     if obj.contsize > 0 {
@@ -203,8 +208,6 @@ fn read_object_v01<R: ReadImod>(reader: &mut R) -> ImodResult<Iobj> {
 fn read_contour_v01<R: ReadImod>(reader: &mut R) -> ImodResult<Icont> {
     // Skip chunks until ID_CONT
     loop {
-        let pos__ = reader.seek(std::io::SeekFrom::Current(0)).unwrap_or(0);
-        eprintln!("  DBG chunk at pos {}", pos__);
         let id = reader.read_u32()?;
         if id == ID_CONT {
             break;
@@ -245,47 +248,56 @@ fn read_contour_v01<R: ReadImod>(reader: &mut R) -> ImodResult<Icont> {
 
 /// Read a version >= V0.2 model (standard format).
 fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<Imod> {
-    let mut model = Imod::default();
-    model.name = reader.read_padded_string(IMOD_STRSIZE)?;
+    let name = reader.read_padded_string(IMOD_STRSIZE)?;
 
     // 9 ints: xmax, ymax, zmax, objsize, flags, drawmode, mousemode, blacklevel, whitelevel
     let h9 = reader.read_i32s(9)?;
-    model.xmax = h9[0];
-    model.ymax = h9[1];
-    model.zmax = h9[2];
-    model.objsize = h9[3];
-    model.flags = h9[4] as u32;
-    model.drawmode = h9[5];
-    model.mousemode = h9[6];
-    model.blacklevel = h9[7];
-    model.whitelevel = h9[8];
 
     // 6 floats: xoffset, yoffset, zoffset, xscale, yscale, zscale
     // C code writes as one block of 6, reads as 3+3
     let h6f = reader.read_f32s(6)?;
-    model.xoffset = h6f[0];
-    model.yoffset = h6f[1];
-    model.zoffset = h6f[2];
-    model.xscale = h6f[3];
-    model.yscale = h6f[4];
-    model.zscale = h6f[5];
 
     // 5 ints: cindex.object, cindex.contour, cindex.point, ctime, tmax
     let h5 = reader.read_i32s(5)?;
-    model.cindex.object = h5[0];
-    model.cindex.contour = h5[1];
-    model.cindex.point = h5[2];
-    model.ctime = h5[3];
-    model.tmax = h5[4];
 
-    model.pixsize = reader.read_f32()?;
-    model.units = reader.read_i32()?;
-    model.csum = reader.read_u32()?;
+    let pixsize = reader.read_f32()?;
+    let units = reader.read_i32()?;
+    let csum = reader.read_u32()?;
 
     let alpha_r = reader.read_f32s(3)?;
-    model.alpha = alpha_r[0];
-    model.beta = alpha_r[1];
-    model.gamma = alpha_r[2];
+
+    let mut model = Imod {
+        name,
+        xmax: h9[0],
+        ymax: h9[1],
+        zmax: h9[2],
+        objsize: h9[3],
+        flags: h9[4] as u32,
+        drawmode: h9[5],
+        mousemode: h9[6],
+        blacklevel: h9[7],
+        whitelevel: h9[8],
+        xoffset: h6f[0],
+        yoffset: h6f[1],
+        zoffset: h6f[2],
+        xscale: h6f[3],
+        yscale: h6f[4],
+        zscale: h6f[5],
+        cindex: Iindex {
+            object: h5[0],
+            contour: h5[1],
+            point: h5[2],
+        },
+        ctime: h5[3],
+        tmax: h5[4],
+        pixsize,
+        units,
+        csum,
+        alpha: alpha_r[0],
+        beta: alpha_r[1],
+        gamma: alpha_r[2],
+        ..Imod::default()
+    };
 
     // Allocate objects
     model.obj = Vec::with_capacity(model.objsize.max(0) as usize);
@@ -533,55 +545,79 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
 }
 
 fn read_object<R: ReadImod>(reader: &mut R) -> ImodResult<Iobj> {
-    let mut obj = Iobj::default();
-    obj.name = reader.read_padded_string(IOBJ_STRSIZE)?;
+    let name = reader.read_padded_string(IOBJ_STRSIZE)?;
 
     // Read IOBJ_EXSIZE extra ints
-    obj.extra = reader.read_i32s(IOBJ_EXSIZE)?;
+    let extra = reader.read_i32s(IOBJ_EXSIZE)?;
 
     // Then contsize, flags, axis, drawmode
-    obj.contsize = reader.read_i32()?;
-    obj.flags = reader.read_u32()?;
-    obj.axis = reader.read_i32()?;
-    obj.drawmode = reader.read_i32()?;
+    let contsize = reader.read_i32()?;
+    let flags = reader.read_u32()?;
+    let axis = reader.read_i32()?;
+    let drawmode = reader.read_i32()?;
 
     // Colors
-    obj.red = reader.read_f32()?;
-    obj.green = reader.read_f32()?;
-    obj.blue = reader.read_f32()?;
+    let red = reader.read_f32()?;
+    let green = reader.read_f32()?;
+    let blue = reader.read_f32()?;
 
-    obj.pdrawsize = reader.read_i32()?;
-    obj.symbol = reader.read_u8()?;
-    obj.symsize = reader.read_u8()?;
-    if obj.symsize == 0 {
-        obj.symsize = 3;
-    }
-    obj.linewidth2 = reader.read_u8()?;
-    if obj.linewidth2 == 0 {
-        obj.linewidth2 = 1;
-    }
-    obj.linewidth = reader.read_u8()?;
-    obj.linesty = reader.read_u8()?;
-    obj.symflags = reader.read_u8()?;
-    obj.sympad = reader.read_u8()?;
-    obj.trans = reader.read_u8()?;
+    let pdrawsize = reader.read_i32()?;
+    let symbol = reader.read_u8()?;
+    let symsize_raw = reader.read_u8()?;
+    let symsize = if symsize_raw == 0 { 3 } else { symsize_raw };
+    let linewidth2_raw = reader.read_u8()?;
+    let linewidth2 = if linewidth2_raw == 0 { 1 } else { linewidth2_raw };
+    let linewidth = reader.read_u8()?;
+    let linesty = reader.read_u8()?;
+    let symflags = reader.read_u8()?;
+    let sympad = reader.read_u8()?;
+    let trans = reader.read_u8()?;
 
     // Mesh count (real meshes, not thickness) and surface count
-    obj.meshsize = reader.read_i32()?;
-    obj.surfsize = reader.read_i32()?;
+    let meshsize = reader.read_i32()?;
+    let surfsize = reader.read_i32()?;
 
-    Ok(obj)
+    Ok(Iobj {
+        name,
+        extra,
+        contsize,
+        flags,
+        axis,
+        drawmode,
+        red,
+        green,
+        blue,
+        pdrawsize,
+        symbol,
+        symsize,
+        linewidth2,
+        linewidth,
+        linesty,
+        symflags,
+        sympad,
+        trans,
+        meshsize,
+        surfsize,
+        ..Iobj::default()
+    })
 }
 
 fn read_contour<R: ReadImod>(reader: &mut R) -> ImodResult<Icont> {
-    let mut cont = Icont::default();
-    cont.psize = reader.read_i32()?;
-    cont.flags = reader.read_u32()?;
-    cont.time = reader.read_i32()?;
-    cont.surf = reader.read_i32()?;
+    let psize = reader.read_i32()?;
+    let flags = reader.read_u32()?;
+    let time = reader.read_i32()?;
+    let surf = reader.read_i32()?;
 
-    if cont.psize > 0 {
-        let coords = reader.read_f32s((cont.psize * 3) as usize)?;
+    let mut cont = Icont {
+        psize,
+        flags,
+        time,
+        surf,
+        ..Icont::default()
+    };
+
+    if psize > 0 {
+        let coords = reader.read_f32s((psize * 3) as usize)?;
         cont.pts = coords
             .chunks_exact(3)
             .map(|c| Ipoint {
@@ -596,15 +632,23 @@ fn read_contour<R: ReadImod>(reader: &mut R) -> ImodResult<Icont> {
 }
 
 fn read_mesh<R: ReadImod>(reader: &mut R) -> ImodResult<Imesh> {
-    let mut mesh = Imesh::default();
-    mesh.vsize = reader.read_i32()?;
-    mesh.lsize = reader.read_i32()?;
-    mesh.flag = reader.read_u32()?;
-    mesh.time = reader.read_u16()?;
-    mesh.surf = reader.read_u16()?;
+    let vsize = reader.read_i32()?;
+    let lsize = reader.read_i32()?;
+    let flag = reader.read_u32()?;
+    let time = reader.read_u16()?;
+    let surf = reader.read_u16()?;
 
-    if mesh.vsize > 0 {
-        let coords = reader.read_f32s((mesh.vsize * 3) as usize)?;
+    let mut mesh = Imesh {
+        vsize,
+        lsize,
+        flag,
+        time,
+        surf,
+        ..Imesh::default()
+    };
+
+    if vsize > 0 {
+        let coords = reader.read_f32s((vsize * 3) as usize)?;
         mesh.vert = coords
             .chunks_exact(3)
             .map(|c| Ipoint {
@@ -615,8 +659,8 @@ fn read_mesh<R: ReadImod>(reader: &mut R) -> ImodResult<Imesh> {
             .collect();
     }
 
-    if mesh.lsize > 0 {
-        mesh.list = reader.read_i32s(mesh.lsize as usize)?;
+    if lsize > 0 {
+        mesh.list = reader.read_i32s(lsize as usize)?;
     }
 
     Ok(mesh)
@@ -765,10 +809,13 @@ fn read_mesh_params<R: ReadImod>(reader: &mut R) -> ImodResult<ImeshParams> {
 }
 
 fn read_slicer_angles<R: ReadImod>(reader: &mut R) -> ImodResult<SlicerAngles> {
-    let mut slan = SlicerAngles::default();
-    slan.time = reader.read_i32()?;
+    let time = reader.read_i32()?;
     let floats = reader.read_f32s(6)?;
-    slan.angles = [floats[0], floats[1], floats[2]];
+    let mut slan = SlicerAngles {
+        time,
+        angles: [floats[0], floats[1], floats[2]],
+        ..SlicerAngles::default()
+    };
     slan.center = Ipoint {
         x: floats[3],
         y: floats[4],
@@ -812,18 +859,13 @@ fn read_view<R: ReadImod>(reader: &mut R, model: &mut Imod) -> ImodResult<()> {
         bytes_read += 56;
     }
 
-    // Section 2: mat[16], world, label — total 196 bytes (but counted as 100?)
-    // The C code reads: mat(64) + world(4) + label(128) = 196, but bytesRead += 100
-    // This means the first 96 bytes of mat[] + world + label are included in the
-    // 30-float write (120 bytes), leaving 76 bytes from label and the rest
-    // Actually: 30 floats = 120 bytes. Then world(4) + label(128) + dcstart..(20) = 272.
-    // Let's just read what's there based on size.
+    // Section 2: mat[16] (64), world (4), label (128) = 196 bytes total
     if lbuf >= 156 {
         let mat = reader.read_f32s(16)?;
         view.mat.copy_from_slice(&mat);
         view.world = reader.read_u32()?;
         view.label = reader.read_padded_string(VIEW_STRSIZE)?;
-        bytes_read += 100;
+        bytes_read += 196;
     }
 
     // Section 3: dcstart, dcend, lightx, lighty, plax — 5 floats

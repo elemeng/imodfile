@@ -68,15 +68,21 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
             current_contour_idx = -1;
             current_mesh_idx = -1;
 
-            let mut obj = Iobj::default();
-            obj.contsize = conts;
-            obj.meshsize = meshes;
-            if conts > 0 {
-                obj.cont = Vec::with_capacity(conts as usize);
-            }
-            if meshes > 0 {
-                obj.mesh = Vec::with_capacity(meshes as usize);
-            }
+            let obj = Iobj {
+                contsize: conts,
+                meshsize: meshes,
+                cont: if conts > 0 {
+                    Vec::with_capacity(conts as usize)
+                } else {
+                    Vec::new()
+                },
+                mesh: if meshes > 0 {
+                    Vec::with_capacity(meshes as usize)
+                } else {
+                    Vec::new()
+                },
+                ..Iobj::default()
+            };
             // Ensure we have room in model.obj
             while (model.obj.len() as i32) <= ob {
                 model.obj.push(Iobj::default());
@@ -110,15 +116,21 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
             current_contour_idx = -1;
             current_mesh_idx = -1;
 
-            let mut obj = Iobj::default();
-            obj.contsize = conts;
-            obj.meshsize = meshes;
-            if conts > 0 {
-                obj.cont = Vec::with_capacity(conts as usize);
-            }
-            if meshes > 0 {
-                obj.mesh = Vec::with_capacity(meshes as usize);
-            }
+            let obj = Iobj {
+                contsize: conts,
+                meshsize: meshes,
+                cont: if conts > 0 {
+                    Vec::with_capacity(conts as usize)
+                } else {
+                    Vec::new()
+                },
+                mesh: if meshes > 0 {
+                    Vec::with_capacity(meshes as usize)
+                } else {
+                    Vec::new()
+                },
+                ..Iobj::default()
+            };
             while (model.obj.len() as i32) <= ob {
                 model.obj.push(Iobj::default());
             }
@@ -137,10 +149,12 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
             let pts: i32 = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
             current_contour_idx = co;
 
-            let mut cont = Icont::default();
-            cont.surf = surf;
-            cont.psize = pts;
-            cont.pts = Vec::with_capacity(pts as usize);
+            let mut cont = Icont {
+                surf,
+                psize: pts,
+                pts: Vec::with_capacity(pts as usize),
+                ..Icont::default()
+            };
 
             // Read points from subsequent lines
             pos += 1;
@@ -152,7 +166,7 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
                 }
                 let pt_line = &lines[pos];
                 let pt_parts: Vec<&str> = pt_line.split_whitespace().collect();
-                let x: f32 = pt_parts.get(0).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                let x: f32 = pt_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 let y: f32 = pt_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 let z: f32 = pt_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 cont.pts.push(Ipoint { x, y, z });
@@ -193,11 +207,13 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
             let lsize: i32 = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
             current_mesh_idx = mh;
 
-            let mut mesh = Imesh::default();
-            mesh.vsize = vsize;
-            mesh.lsize = lsize;
-            mesh.vert = Vec::with_capacity(vsize as usize);
-            mesh.list = Vec::with_capacity(lsize as usize);
+            let mut mesh = Imesh {
+                vsize,
+                lsize,
+                vert: Vec::with_capacity(vsize as usize),
+                list: Vec::with_capacity(lsize as usize),
+                ..Imesh::default()
+            };
 
             pos += 1;
 
@@ -210,7 +226,7 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
                 }
                 let v_line = &lines[pos];
                 let v_parts: Vec<&str> = v_line.split_whitespace().collect();
-                let x: f32 = v_parts.get(0).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                let x: f32 = v_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 let y: f32 = v_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 let z: f32 = v_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0);
                 mesh.vert.push(Ipoint { x, y, z });
@@ -345,11 +361,9 @@ fn parse_object_property(obj: &mut Iobj, line: &str, cont_idx: i32, _mesh_idx: i
     }
 
     match parts[0] {
-        "name" => {
+        "name" if line.len() > 5 => {
             // name: everything after first 5 chars (rest of the line minus "name ")
-            if line.len() > 5 {
-                obj.name = line[5..].trim().to_string();
-            }
+            obj.name = line[5..].trim().to_string();
         }
         "color" if parts.len() >= 5 => {
             obj.red = parts[1].parse().unwrap_or(0.5);

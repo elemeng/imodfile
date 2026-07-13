@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b9061aa3afa2f460eedf020ee7b9997ed49a2664752cefcb94a721917366172e # shrinks to model = Imod { name: "", obj: [], objsize: 0, flags: 0, drawmode: 1, mousemode: 0, blacklevel: 0, whitelevel: 255, xmax: 0, ymax: 0, zmax: 0, xoffset: 0.0, yoffset: 0.0, zoffset: 0.0, xscale: 1.0, yscale: 1.0, zscale: 1.0, cindex: Iindex { object: -1, contour: -1, point: -1 }, ctime: 0, tmax: 0, pixsize: 1.0, units: 0, csum: 0, alpha: 0.0, beta: 0.0, gamma: 0.0, view: [], cview: 0, viewsize: 0, cur_obj_group: -1, cur_mesh_surf: -1, xybin: 1, zbin: 1, ref_image: None, slicer_angles: [], store: Istore { items: [] } }

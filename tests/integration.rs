@@ -5,72 +5,80 @@ use imodfile::*;
 
 /// Helper: create a simple test model with one object, two contours, and one mesh.
 fn create_test_model() -> Imod {
-    let mut model = Imod::default();
-    model.name = "TestModel".to_string();
-    model.xmax = 100;
-    model.ymax = 200;
-    model.zmax = 50;
-    model.objsize = 1;
-
-    // Create an object
-    let mut obj = Iobj::default();
-    obj.name = "Object1".to_string();
-    obj.contsize = 2;
-    obj.red = 1.0;
-    obj.green = 0.5;
-    obj.blue = 0.0;
-    obj.flags = IMOD_OBJFLAG_DRAW_LABEL | IMOD_OBJFLAG_SCALE_WDTH | IMOD_OBJFLAG_FILL;
-
     // Contour 1: triangle
-    let mut cont1 = Icont::default();
-    cont1.psize = 3;
-    cont1.pts = vec![
-        Ipoint { x: 0.0, y: 0.0, z: 0.0 },
-        Ipoint { x: 10.0, y: 0.0, z: 0.0 },
-        Ipoint { x: 0.0, y: 10.0, z: 0.0 },
-    ];
-    cont1.surf = 0;
+    let cont1 = Icont {
+        psize: 3,
+        pts: vec![
+            Ipoint { x: 0.0, y: 0.0, z: 0.0 },
+            Ipoint { x: 10.0, y: 0.0, z: 0.0 },
+            Ipoint { x: 0.0, y: 10.0, z: 0.0 },
+        ],
+        surf: 0,
+        ..Icont::default()
+    };
 
     // Contour 2: square
-    let mut cont2 = Icont::default();
-    cont2.psize = 4;
-    cont2.pts = vec![
-        Ipoint { x: 0.0, y: 0.0, z: 10.0 },
-        Ipoint { x: 20.0, y: 0.0, z: 10.0 },
-        Ipoint { x: 20.0, y: 20.0, z: 10.0 },
-        Ipoint { x: 0.0, y: 20.0, z: 10.0 },
-    ];
-    cont2.surf = 0;
-    cont2.flags = 1;
-    cont2.time = 5;
-
-    obj.cont = vec![cont1, cont2];
+    let cont2 = Icont {
+        psize: 4,
+        pts: vec![
+            Ipoint { x: 0.0, y: 0.0, z: 10.0 },
+            Ipoint { x: 20.0, y: 0.0, z: 10.0 },
+            Ipoint { x: 20.0, y: 20.0, z: 10.0 },
+            Ipoint { x: 0.0, y: 20.0, z: 10.0 },
+        ],
+        surf: 0,
+        flags: 1,
+        time: 5,
+        ..Icont::default()
+    };
 
     // Mesh: simple quad
-    let mut mesh = Imesh::default();
-    mesh.vsize = 4;
-    mesh.lsize = 5;
-    mesh.vert = vec![
-        Ipoint { x: 0.0, y: 0.0, z: 0.0 },
-        Ipoint { x: 10.0, y: 0.0, z: 0.0 },
-        Ipoint { x: 10.0, y: 10.0, z: 0.0 },
-        Ipoint { x: 0.0, y: 10.0, z: 0.0 },
-    ];
-    mesh.list = vec![0, 1, 2, 3, -1]; // IMOD_MESH_ENDPOLY = -1
-    mesh.flag = 0;
-    obj.mesh = vec![mesh];
-    obj.meshsize = 1;
+    let mesh = Imesh {
+        vsize: 4,
+        lsize: 5,
+        vert: vec![
+            Ipoint { x: 0.0, y: 0.0, z: 0.0 },
+            Ipoint { x: 10.0, y: 0.0, z: 0.0 },
+            Ipoint { x: 10.0, y: 10.0, z: 0.0 },
+            Ipoint { x: 0.0, y: 10.0, z: 0.0 },
+        ],
+        list: vec![0, 1, 2, 3, -1], // IMOD_MESH_ENDPOLY = -1
+        flag: 0,
+        ..Imesh::default()
+    };
+
+    // Create an object
+    let obj = Iobj {
+        name: "Object1".to_string(),
+        contsize: 2,
+        red: 1.0,
+        green: 0.5,
+        blue: 0.0,
+        flags: IMOD_OBJFLAG_DRAW_LABEL | IMOD_OBJFLAG_SCALE_WDTH | IMOD_OBJFLAG_FILL,
+        cont: vec![cont1, cont2],
+        mesh: vec![mesh],
+        meshsize: 1,
+        ..Iobj::default()
+    };
 
     // Add a view
-    let mut view = Iview::default();
-    view.label = "Default View".to_string();
-    view.fovy = 30.0;
+    let view = Iview {
+        label: "Default View".to_string(),
+        fovy: 30.0,
+        ..Iview::default()
+    };
 
-    model.obj = vec![obj];
-    model.view = vec![view];
-    model.viewsize = 1;
-
-    model
+    Imod {
+        name: "TestModel".to_string(),
+        xmax: 100,
+        ymax: 200,
+        zmax: 50,
+        objsize: 1,
+        obj: vec![obj],
+        view: vec![view],
+        viewsize: 1,
+        ..Imod::default()
+    }
 }
 
 #[test]
@@ -133,6 +141,133 @@ fn test_binary_roundtrip() {
             mesh2.vert[j].x
         );
     }
+
+    // Views
+    assert_eq!(model.view.len(), model2.view.len());
+    if !model.view.is_empty() {
+        let v = &model.view[0];
+        let v2 = &model2.view[0];
+        assert!((v.fovy - v2.fovy).abs() < 1e-5, "fovy: {} != {}", v.fovy, v2.fovy);
+        assert!((v.rad - v2.rad).abs() < 1e-5, "rad");
+        assert!((v.aspect - v2.aspect).abs() < 1e-5, "aspect");
+        assert!((v.cnear - v2.cnear).abs() < 1e-5, "cnear");
+        assert!((v.cfar - v2.cfar).abs() < 1e-5, "cfar");
+        assert!((v.rot.x - v2.rot.x).abs() < 1e-5, "rot.x");
+        assert!((v.trans.x - v2.trans.x).abs() < 1e-5, "trans.x");
+        assert!((v.scale.x - v2.scale.x).abs() < 1e-5, "scale.x");
+        assert!((v.mat[0] - v2.mat[0]).abs() < 1e-5, "mat[0]");
+        assert!((v.mat[15] - v2.mat[15]).abs() < 1e-5, "mat[15]");
+        assert_eq!(v.world, v2.world, "world");
+        assert_eq!(v.label, v2.label, "label");
+        assert!((v.lightx - v2.lightx).abs() < 1e-5, "lightx");
+        assert!((v.lighty - v2.lighty).abs() < 1e-5, "lighty");
+        assert!((v.plax - v2.plax).abs() < 1e-5, "plax");
+        assert!((v.dcstart - v2.dcstart).abs() < 1e-5, "dcstart");
+        assert!((v.dcend - v2.dcend).abs() < 1e-5, "dcend");
+    }
+}
+
+#[test]
+fn test_view_roundtrip() {
+    // Test multiple views with clip planes
+    let mut view1 = Iview {
+        fovy: 30.0,
+        rad: 1.5,
+        aspect: 1.33,
+        cnear: 0.1,
+        cfar: 1000.0,
+        rot: Ipoint { x: 10.0, y: 20.0, z: 30.0 },
+        trans: Ipoint { x: 1.0, y: 2.0, z: 3.0 },
+        scale: Ipoint { x: 0.5, y: 0.5, z: 1.0 },
+        world: 0x0010,
+        label: "Front View".to_string(),
+        lightx: 1.0,
+        lighty: 0.5,
+        plax: 3.0,
+        dcstart: 0.0,
+        dcend: 1.0,
+        ..Iview::default()
+    };
+    // Add clip planes to view1
+    view1.clips = IclipPlanes {
+        count: 1,
+        flags: 1,
+        normal: vec![Ipoint { x: 0.0, y: 0.0, z: 1.0 }],
+        point: vec![Ipoint { x: 0.0, y: 0.0, z: 50.0 }],
+        ..IclipPlanes::default()
+    };
+
+    let view2 = Iview {
+        fovy: 45.0,
+        rad: 2.0,
+        aspect: 1.0,
+        cnear: 1.0,
+        cfar: 500.0,
+        rot: Ipoint { x: 90.0, y: 0.0, z: 0.0 },
+        trans: Ipoint { x: 0.0, y: 0.0, z: -10.0 },
+        scale: Ipoint { x: 1.0, y: 1.0, z: 1.0 },
+        world: 0x0010,
+        label: "Side View".to_string(),
+        ..Iview::default()
+    };
+
+    let model = Imod {
+        name: "ViewTest".to_string(),
+        objsize: 0,
+        view: vec![view1, view2],
+        viewsize: 2,
+        cview: 0,
+        ..Imod::default()
+    };
+
+    let mut buf = Vec::new();
+    write_binary(&mut Cursor::new(&mut buf), &model).expect("write_binary");
+    let model2 = read_binary(&mut Cursor::new(&buf)).expect("read_binary");
+
+    assert_eq!(model2.view.len(), 2);
+    assert_eq!(model2.cview, 0);
+
+    // First view
+    let v = &model.view[0];
+    let v2 = &model2.view[0];
+    assert!((v.fovy - v2.fovy).abs() < 1e-5, "fovy");
+    assert!((v.rad - v2.rad).abs() < 1e-5, "rad");
+    assert!((v.aspect - v2.aspect).abs() < 1e-5, "aspect");
+    assert!((v.cnear - v2.cnear).abs() < 1e-5, "cnear");
+    assert!((v.cfar - v2.cfar).abs() < 1e-5, "cfar");
+    assert!((v.rot.x - v2.rot.x).abs() < 1e-5, "rot.x");
+    assert!((v.rot.y - v2.rot.y).abs() < 1e-5, "rot.y");
+    assert!((v.rot.z - v2.rot.z).abs() < 1e-5, "rot.z");
+    assert!((v.trans.x - v2.trans.x).abs() < 1e-5, "trans.x");
+    assert!((v.trans.y - v2.trans.y).abs() < 1e-5, "trans.y");
+    assert!((v.trans.z - v2.trans.z).abs() < 1e-5, "trans.z");
+    assert!((v.scale.x - v2.scale.x).abs() < 1e-5, "scale.x");
+    assert!((v.scale.y - v2.scale.y).abs() < 1e-5, "scale.y");
+    assert!((v.scale.z - v2.scale.z).abs() < 1e-5, "scale.z");
+    assert!((v.mat[0] - v2.mat[0]).abs() < 1e-5, "mat[0]");
+    assert!((v.mat[15] - v2.mat[15]).abs() < 1e-5, "mat[15]");
+    assert_eq!(v.world, v2.world, "world");
+    assert_eq!(v.label, v2.label, "label");
+    assert!((v.lightx - v2.lightx).abs() < 1e-5, "lightx");
+    assert!((v.lighty - v2.lighty).abs() < 1e-5, "lighty");
+    assert!((v.plax - v2.plax).abs() < 1e-5, "plax");
+    assert!((v.dcstart - v2.dcstart).abs() < 1e-5, "dcstart");
+    assert!((v.dcend - v2.dcend).abs() < 1e-5, "dcend");
+
+    // Verify clip planes on first view
+    assert_eq!(v.clips.count, v2.clips.count, "clips count");
+    if v2.clips.count > 0 {
+        assert!((v.clips.normal[0].x - v2.clips.normal[0].x).abs() < 1e-5, "clip nx");
+        assert!((v.clips.normal[0].z - v2.clips.normal[0].z).abs() < 1e-5, "clip nz");
+        assert!((v.clips.point[0].z - v2.clips.point[0].z).abs() < 1e-5, "clip pz");
+    }
+
+    // Second view (no clips)
+    let v = &model.view[1];
+    let v2 = &model2.view[1];
+    assert!((v.fovy - v2.fovy).abs() < 1e-5, "v2 fovy");
+    assert_eq!(v.label, v2.label, "v2 label");
+    assert_eq!(v2.clips.count, 0, "v2 clips should be 0");
 }
 
 #[test]
@@ -163,7 +298,7 @@ fn test_ascii_roundtrip() {
         assert_eq!(obj2.cont.len(), 2);
 
         // Check first contour
-        if obj2.cont.len() > 0 {
+        if !obj2.cont.is_empty() {
             assert_eq!(obj2.cont[0].psize, 3);
             assert!(obj2.cont[0].pts.len() >= 3);
         }
@@ -206,35 +341,43 @@ fn test_create_empty_model() {
 
 #[test]
 fn test_model_with_labels() {
-    let mut model = Imod::default();
-    model.objsize = 1;
-
-    let mut obj = Iobj::default();
-    obj.name = "LabelTest".to_string();
-    obj.contsize = 1;
-
-    let mut cont = Icont::default();
-    cont.psize = 2;
-    cont.pts = vec![
-        Ipoint { x: 0.0, y: 0.0, z: 0.0 },
-        Ipoint { x: 1.0, y: 1.0, z: 1.0 },
-    ];
-
     // Add label to contour
-    let mut label = Ilabel::default();
-    label.name = Some("ContourLabel".to_string());
-    label.items.push(IlabelItem {
-        name: "PointA".to_string(),
-        index: 0,
-    });
-    label.items.push(IlabelItem {
-        name: "PointB".to_string(),
-        index: 1,
-    });
-    cont.label = Some(label);
+    let label = Ilabel {
+        name: Some("ContourLabel".to_string()),
+        items: vec![
+            IlabelItem {
+                name: "PointA".to_string(),
+                index: 0,
+            },
+            IlabelItem {
+                name: "PointB".to_string(),
+                index: 1,
+            },
+        ],
+    };
 
-    obj.cont = vec![cont];
-    model.obj = vec![obj];
+    let cont = Icont {
+        psize: 2,
+        pts: vec![
+            Ipoint { x: 0.0, y: 0.0, z: 0.0 },
+            Ipoint { x: 1.0, y: 1.0, z: 1.0 },
+        ],
+        label: Some(label),
+        ..Icont::default()
+    };
+
+    let obj = Iobj {
+        name: "LabelTest".to_string(),
+        contsize: 1,
+        cont: vec![cont],
+        ..Iobj::default()
+    };
+
+    let model = Imod {
+        objsize: 1,
+        obj: vec![obj],
+        ..Imod::default()
+    };
 
     // Binary round-trip
     let mut buf = Vec::new();
@@ -252,24 +395,29 @@ fn test_model_with_labels() {
 
 #[test]
 fn test_model_with_point_sizes() {
-    let mut model = Imod::default();
-    model.objsize = 1;
+    let cont = Icont {
+        psize: 3,
+        pts: vec![
+            Ipoint { x: 0.0, y: 0.0, z: 0.0 },
+            Ipoint { x: 1.0, y: 0.0, z: 0.0 },
+            Ipoint { x: 0.0, y: 1.0, z: 0.0 },
+        ],
+        sizes: Some(vec![1.5, 2.0, 0.5]),
+        ..Icont::default()
+    };
 
-    let mut obj = Iobj::default();
-    obj.name = "SizeTest".to_string();
-    obj.contsize = 1;
+    let obj = Iobj {
+        name: "SizeTest".to_string(),
+        contsize: 1,
+        cont: vec![cont],
+        ..Iobj::default()
+    };
 
-    let mut cont = Icont::default();
-    cont.psize = 3;
-    cont.pts = vec![
-        Ipoint { x: 0.0, y: 0.0, z: 0.0 },
-        Ipoint { x: 1.0, y: 0.0, z: 0.0 },
-        Ipoint { x: 0.0, y: 1.0, z: 0.0 },
-    ];
-    cont.sizes = Some(vec![1.5, 2.0, 0.5]);
-
-    obj.cont = vec![cont];
-    model.obj = vec![obj];
+    let model = Imod {
+        objsize: 1,
+        obj: vec![obj],
+        ..Imod::default()
+    };
 
     let mut buf = Vec::new();
     write_binary(&mut Cursor::new(&mut buf), &model).expect("write_binary with sizes");
@@ -286,12 +434,18 @@ fn test_model_with_point_sizes() {
 
 #[test]
 fn test_clip_planes() {
-    let mut model = Imod::default();
-    model.objsize = 1;
+    let cont = Icont {
+        psize: 1,
+        pts: vec![Ipoint { x: 10.0, y: 10.0, z: 10.0 }],
+        ..Icont::default()
+    };
 
-    let mut obj = Iobj::default();
-    obj.name = "ClipTest".to_string();
-    obj.contsize = 1;
+    let mut obj = Iobj {
+        name: "ClipTest".to_string(),
+        contsize: 1,
+        cont: vec![cont],
+        ..Iobj::default()
+    };
 
     // Add a clip plane
     obj.clips.count = 1;
@@ -299,11 +453,11 @@ fn test_clip_planes() {
     obj.clips.normal[0] = Ipoint { x: 0.0, y: 0.0, z: 1.0 };
     obj.clips.point[0] = Ipoint { x: 0.0, y: 0.0, z: 50.0 };
 
-    let mut cont = Icont::default();
-    cont.psize = 1;
-    cont.pts = vec![Ipoint { x: 10.0, y: 10.0, z: 10.0 }];
-    obj.cont = vec![cont];
-    model.obj = vec![obj];
+    let model = Imod {
+        objsize: 1,
+        obj: vec![obj],
+        ..Imod::default()
+    };
 
     let mut buf = Vec::new();
     write_binary(&mut Cursor::new(&mut buf), &model).expect("write_binary with clips");
@@ -343,18 +497,20 @@ fn test_binary_writer_raw_bytes() {
     // Verify the binary writer produces correct magic, version, and structure
     // by inspecting raw bytes without relying on the reader.
 
-    let mut model = Imod::default();
-    model.objsize = 1;
-    let mut obj = Iobj::default();
-    obj.name = "Test".to_string();
-    obj.contsize = 1;
-    let cont = Icont {
-        psize: 2,
-        pts: vec![Ipoint { x: 1.0, y: 2.0, z: 3.0 }, Ipoint { x: 4.0, y: 5.0, z: 6.0 }],
-        ..Icont::default()
+    let model = Imod {
+        objsize: 1,
+        obj: vec![Iobj {
+            name: "Test".to_string(),
+            contsize: 1,
+            cont: vec![Icont {
+                psize: 2,
+                pts: vec![Ipoint { x: 1.0, y: 2.0, z: 3.0 }, Ipoint { x: 4.0, y: 5.0, z: 6.0 }],
+                ..Icont::default()
+            }],
+            ..Iobj::default()
+        }],
+        ..Imod::default()
     };
-    obj.cont = vec![cont];
-    model.obj = vec![obj];
 
     let mut buf = Vec::new();
     write_binary(&mut Cursor::new(&mut buf), &model).expect("write_binary");
@@ -394,23 +550,25 @@ fn test_binary_writer_raw_bytes() {
 
 #[test]
 fn test_ascii_writer_format() {
-    let mut model = Imod::default();
-    model.objsize = 1;
-    model.xmax = 100;
-    model.ymax = 200;
-    model.zmax = 50;
-
-    let mut obj = Iobj::default();
-    obj.name = "TestObj".to_string();
-    obj.contsize = 2;
-    obj.red = 1.0;
-    obj.green = 0.5;
-    obj.blue = 0.0;
-    obj.cont = vec![
-        Icont { psize: 2, pts: vec![Ipoint { x: 0.0, y: 0.0, z: 0.0 }, Ipoint { x: 1.0, y: 0.0, z: 0.0 }], ..Icont::default() },
-        Icont { psize: 3, pts: vec![Ipoint { x: 0.0, y: 0.0, z: 1.0 }, Ipoint { x: 1.0, y: 0.0, z: 1.0 }, Ipoint { x: 0.0, y: 1.0, z: 1.0 }], ..Icont::default() },
-    ];
-    model.obj = vec![obj];
+    let model = Imod {
+        objsize: 1,
+        xmax: 100,
+        ymax: 200,
+        zmax: 50,
+        obj: vec![Iobj {
+            name: "TestObj".to_string(),
+            contsize: 2,
+            red: 1.0,
+            green: 0.5,
+            blue: 0.0,
+            cont: vec![
+                Icont { psize: 2, pts: vec![Ipoint { x: 0.0, y: 0.0, z: 0.0 }, Ipoint { x: 1.0, y: 0.0, z: 0.0 }], ..Icont::default() },
+                Icont { psize: 3, pts: vec![Ipoint { x: 0.0, y: 0.0, z: 1.0 }, Ipoint { x: 1.0, y: 0.0, z: 1.0 }, Ipoint { x: 0.0, y: 1.0, z: 1.0 }], ..Icont::default() },
+            ],
+            ..Iobj::default()
+        }],
+        ..Imod::default()
+    };
 
     let mut buf = Vec::new();
     write_ascii(&mut buf, &model).expect("write_ascii");
@@ -468,30 +626,36 @@ fn test_real_file_roundtrip() {
 fn test_write_then_read_identical_model() {
     // Test that writing and then reading preserves the Imod struct exactly,
     // including all edge cases: empty objects, zero-point contours, multiple objects.
-    let mut model = Imod::default();
-    model.objsize = 3;
-    model.name = "RoundTrip".to_string();
-    model.xmax = 512;
-    model.ymax = 512;
-    model.zmax = 100;
+    let mut model = Imod {
+        objsize: 3,
+        name: "RoundTrip".to_string(),
+        xmax: 512,
+        ymax: 512,
+        zmax: 100,
+        ..Imod::default()
+    };
 
     // Object 0: empty (no contours, no meshes)
     model.obj.push(Iobj::default());
 
     // Object 1: one empty contour
-    let mut obj1 = Iobj::default();
-    obj1.name = "empty-cont".to_string();
-    obj1.contsize = 1;
+    let mut obj1 = Iobj {
+        name: "empty-cont".to_string(),
+        contsize: 1,
+        ..Iobj::default()
+    };
     obj1.cont.push(Icont::default());
     model.obj.push(obj1);
 
     // Object 2: one contour with points
-    let mut obj2 = Iobj::default();
-    obj2.name = "with-pts".to_string();
-    obj2.contsize = 1;
-    obj2.red = 0.0;
-    obj2.green = 1.0;
-    obj2.blue = 0.0;
+    let mut obj2 = Iobj {
+        name: "with-pts".to_string(),
+        contsize: 1,
+        red: 0.0,
+        green: 1.0,
+        blue: 0.0,
+        ..Iobj::default()
+    };
     obj2.cont.push(Icont {
         psize: 3,
         pts: vec![

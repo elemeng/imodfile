@@ -8,6 +8,7 @@ electron microscopy toolkit, in both binary and ASCII formats.
   <a href="https://crates.io/crates/imodfile"><img src="https://img.shields.io/crates/v/imodfile.svg" alt="Crates.io"></a>
   <a href="https://docs.rs/imodfile"><img src="https://img.shields.io/docsrs/imodfile" alt="Documentation"></a>
   <a href="https://github.com/elemeng/imodfile/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT licensed"></a>
+  <a href="https://github.com/elemeng/imodfile/actions"><img src="https://img.shields.io/github/actions/workflow/status/elemeng/imodfile/ci.yml?branch=main" alt="CI"></a>
 </p>
 
 ---
@@ -96,16 +97,27 @@ cargo test
 
 # Python tests only (requires built wheel)
 python -m pytest tests/test_python.py -v
+
+# Property-based tests (randomized model generation)
+cargo test --test proptests
+
+# Fuzz the binary parser (runs indefinitely)
+cargo fuzz run fuzz_binary
 ```
 
 The test suite covers:
 
 | Suite | Tests |
 |-------|-------|
-| Rust unit/integration | 7 tests — binary/ASCII round-trip, labels, point sizes, clip planes, edge cases |
+| Rust integration | 13 tests — binary/ASCII round-trip, labels, point sizes, clip planes, views, edge cases, real-file round-trip |
+| Property-based | 2 tests — randomized model generation verifies write→read consistency and field invariants |
+| Doc-tests | 9 tests — API documentation examples that compile and run |
 | Raw byte verification | Binary writer magic, tags, field layout, IEOF marker |
-| Real file round-trip | Read `test_001.mod` → write → re-read → struct comparison (7 contours, 14 points) |
 | Python bindings | 15 tests — load, read, create, modify, save, error handling, round-trip |
+| Fuzz testing | `cargo-fuzz` target for the binary parser (crash-resistant input handling) |
+
+The CI pipeline (GitHub Actions) runs all Rust tests, clippy (zero-warnings enforced), Python
+bindings build + pytest, and documentation build on every push and pull request.
 
 ## Key types
 
@@ -165,6 +177,10 @@ imodfile <input.mod> --points            # print points to stdout
 All chunk types are supported: objects, contours, meshes, materials, clip planes,
 labels, point sizes, views, slicer angles, reference transforms, meshing
 parameters, and general-purpose storage.
+
+The binary parser is fuzz-tested via `cargo-fuzz` for crash-resistant handling of
+arbitrary or corrupted input. Property-based tests with `proptest` verify write→read
+round-trip correctness across randomly generated models.
 
 ## Modules
 

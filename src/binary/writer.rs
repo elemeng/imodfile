@@ -130,9 +130,12 @@ pub fn write_binary<W: Write + Seek>(writer: &mut W, model: &Imod) -> ImodResult
         write_object(writer, obj, model.flags)?;
     }
 
-    // Views
+    // Views (each followed by optional MCLP clip chunk)
     for view in &model.view {
         write_view(writer, view)?;
+        if view.clips.count > 0 {
+            write_view_clip(writer, &view.clips)?;
+        }
     }
 
     // Slicer angles
@@ -323,7 +326,7 @@ fn write_label<W: WriteImod>(writer: &mut W, tag: u32, label: &Ilabel) -> ImodRe
     // Calculate padded label name length
     let name_bytes = label.name.as_deref().unwrap_or("").as_bytes();
     let name_len_actual = name_bytes.len() + 1; // include NUL
-    let name_len_padded = ((name_len_actual + 3) / 4) * 4;
+    let name_len_padded = name_len_actual.div_ceil(4) * 4;
     let name_pad = name_len_padded - name_len_actual;
 
     // Item sizes
@@ -332,7 +335,7 @@ fn write_label<W: WriteImod>(writer: &mut W, tag: u32, label: &Ilabel) -> ImodRe
     for item in &label.items {
         let item_bytes = item.name.as_bytes();
         let item_actual = item_bytes.len() + 1;
-        let item_padded = ((item_actual + 3) / 4) * 4;
+        let item_padded = item_actual.div_ceil(4) * 4;
         total += 4 + 4; // index + item_len
         total += item_padded as u32;
     }
@@ -355,7 +358,7 @@ fn write_label<W: WriteImod>(writer: &mut W, tag: u32, label: &Ilabel) -> ImodRe
         writer.write_i32(item.index)?;
         let item_bytes = item.name.as_bytes();
         let item_actual = item_bytes.len() + 1;
-        let item_padded = ((item_actual + 3) / 4) * 4;
+        let item_padded = item_actual.div_ceil(4) * 4;
         let item_pad = item_padded - item_actual;
 
         writer.write_i32(item_padded as i32)?;
@@ -394,65 +397,87 @@ fn write_clip_planes<W: WriteImod>(writer: &mut W, clips: &IclipPlanes) -> ImodR
 fn write_view<W: WriteImod>(writer: &mut W, view: &Iview) -> ImodResult<()> {
     writer.write_u32(ID_VIEW)?;
 
-    // Calculate size
-    let size = 4 + 4 + 4 + 4 + 4 // fovy, rad, aspect, cnear, cfar
-        + VIEW_STRSIZE as u32 // label
-        + 4 + 4 + 4 + 4 // lightx, lighty, dcstart, dcend, world
-        + 4 // world
-        + 16 * 4 // mat
-        + 3 * 4 // scale
-        + 3 * 4 // trans
-        + 3 * 4 // rot
-        + 4 + 4 + 4 + 4 // clips: count, flags, trans, plane
-        + (view.clips.count.max(0) as u32) * 24; // normals + points
+    // C IMOD binary format layout (matching the C Iview struct):
+    //   fovy, rad, aspect, cnear, cfar   (5 floats = 20)
+    //   rot                               (3 floats = 12)  → cum 32
+    //   trans                             (3 floats = 12)  → cum 44
+    //   scale                             (3 floats = 12)  → cum 56
+    //   mat[16]                           (64 bytes)       → cum 120
+    //   world                             (4 bytes)        → cum 124
+    //   label                             (128 bytes)      → cum 252
+    //   dcstart, dcend, lightx, lighty, plax (5 floats = 20) → cum 272
+    //   objvsize + bytes_objv (always present)             → cum 280
+    //   objview data (variable, only when objvsize > 0)
+    // View clip planes are stored separately as MCLP chunks.
+    let objview_bytes = (view.objvsize as u32) * BYTES_PER_OBJVIEW as u32;
+    let chunk_size = 280u32 + objview_bytes;
+    writer.write_u32(chunk_size)?;
 
-    writer.write_u32(size)?;
-
+    // Section 1: fovy, rad, aspect, cnear, cfar, rot, trans, scale (14 floats)
     writer.write_f32(view.fovy)?;
     writer.write_f32(view.rad)?;
     writer.write_f32(view.aspect)?;
     writer.write_f32(view.cnear)?;
     writer.write_f32(view.cfar)?;
-    writer.write_padded_string(&view.label, VIEW_STRSIZE)?;
-    writer.write_f32(view.lightx)?;
-    writer.write_f32(view.lighty)?;
-    writer.write_f32(view.dcstart)?;
-    writer.write_f32(view.dcend)?;
-    writer.write_u32(view.world)?;
-
-    for &m in &view.mat {
-        writer.write_f32(m)?;
-    }
-
-    writer.write_f32(view.scale.x)?;
-    writer.write_f32(view.scale.y)?;
-    writer.write_f32(view.scale.z)?;
-    writer.write_f32(view.trans.x)?;
-    writer.write_f32(view.trans.y)?;
-    writer.write_f32(view.trans.z)?;
     writer.write_f32(view.rot.x)?;
     writer.write_f32(view.rot.y)?;
     writer.write_f32(view.rot.z)?;
+    writer.write_f32(view.trans.x)?;
+    writer.write_f32(view.trans.y)?;
+    writer.write_f32(view.trans.z)?;
+    writer.write_f32(view.scale.x)?;
+    writer.write_f32(view.scale.y)?;
+    writer.write_f32(view.scale.z)?;
 
-    // Clips
-    writer.write_i32(view.clips.count)?;
-    writer.write_u32(view.clips.flags)?;
-    writer.write_u32(view.clips.trans)?;
-    writer.write_u32(view.clips.plane)?;
-    if view.clips.count > 0 {
-        let n = view.clips.count as usize;
-        for i in 0..n {
-            writer.write_f32(view.clips.normal[i].x)?;
-            writer.write_f32(view.clips.normal[i].y)?;
-            writer.write_f32(view.clips.normal[i].z)?;
-        }
-        for i in 0..n {
-            writer.write_f32(view.clips.point[i].x)?;
-            writer.write_f32(view.clips.point[i].y)?;
-            writer.write_f32(view.clips.point[i].z)?;
+    // Section 2: mat[16], world, label
+    for &m in &view.mat {
+        writer.write_f32(m)?;
+    }
+    writer.write_u32(view.world)?;
+    writer.write_padded_string(&view.label, VIEW_STRSIZE)?;
+
+    // Section 3: dcstart, dcend, lightx, lighty, plax (5 floats)
+    writer.write_f32(view.dcstart)?;
+    writer.write_f32(view.dcend)?;
+    writer.write_f32(view.lightx)?;
+    writer.write_f32(view.lighty)?;
+    writer.write_f32(view.plax)?;
+
+    // Section 4: objview header (always present) + data
+    writer.write_i32(view.objvsize)?;
+    writer.write_i32(objview_bytes as i32)?;
+    for _ in 0..view.objvsize as usize {
+        // Write zeroed per-object view data (43 + 24*IMOD_CLIPSIZE bytes)
+        for _ in 0..BYTES_PER_OBJVIEW {
+            writer.write_u8(0)?;
         }
     }
 
+    Ok(())
+}
+
+fn write_view_clip<W: WriteImod>(writer: &mut W, clips: &IclipPlanes) -> ImodResult<()> {
+    writer.write_u32(ID_MCLP)?;
+    let n = clips.count.max(1) as usize;
+    let data_size = 4 + 4 + 4 + 4 + (n * 24) as u32; // count(4) + flags(4) + trans(4) + plane(4) + norm+pts(24n)
+    writer.write_u32(data_size)?;
+    writer.write_i32(clips.count)?;
+    writer.write_u32(clips.flags)?;
+    writer.write_u32(clips.trans)?;
+    writer.write_u32(clips.plane)?;
+    let n = clips.count.max(1) as usize;
+    for i in 0..n {
+        let idx = i.min(clips.normal.len().saturating_sub(1));
+        writer.write_f32(clips.normal[idx].x)?;
+        writer.write_f32(clips.normal[idx].y)?;
+        writer.write_f32(clips.normal[idx].z)?;
+    }
+    for i in 0..n {
+        let idx = i.min(clips.point.len().saturating_sub(1));
+        writer.write_f32(clips.point[idx].x)?;
+        writer.write_f32(clips.point[idx].y)?;
+        writer.write_f32(clips.point[idx].z)?;
+    }
     Ok(())
 }
 

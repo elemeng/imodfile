@@ -44,6 +44,18 @@ pub use model::{
 ///
 /// Shortcut for [`Imod::load`].
 ///
+/// For in-memory round-trips use [`read_binary`] / [`write_binary`] directly:
+///
+/// ```rust
+/// use std::io::Cursor;
+/// use imodfile::{Imod, write_binary, read_binary};
+/// let model = Imod::default();
+/// let mut buf = Vec::new();
+/// write_binary(&mut Cursor::new(&mut buf), &model).unwrap();
+/// let model2 = read_binary(&mut Cursor::new(&buf)).unwrap();
+/// assert_eq!(model.name, model2.name);
+/// ```
+///
 /// ```no_run
 /// let model = imodfile::read("model.mod").unwrap();
 /// ```
@@ -55,6 +67,19 @@ pub fn read(path: &str) -> ImodResult<Imod> {
 /// ends with `.txt` or `.ascii` (then ASCII).
 ///
 /// Shortcut for [`Imod::save`].
+///
+/// For in-memory round-trips use [`write_binary`] / [`read_binary`] directly:
+///
+/// ```rust
+/// use std::io::Cursor;
+/// use imodfile::{Imod, write_binary, read_binary};
+/// let mut model = Imod::default();
+/// model.name = "test".into();
+/// let mut buf = Vec::new();
+/// write_binary(&mut Cursor::new(&mut buf), &model).unwrap();
+/// let model2 = read_binary(&mut Cursor::new(&buf)).unwrap();
+/// assert_eq!(model.name, model2.name);
+/// ```
 ///
 /// ```no_run
 /// let model = imodfile::read("model.mod").unwrap();

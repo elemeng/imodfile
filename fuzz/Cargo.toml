@@ -1,0 +1,19 @@
+[package]
+name = "imodfile-fuzz"
+version = "0.0.1"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+imodfile = { path = ".." }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "fuzz_binary"
+path = "fuzz_targets/fuzz_binary.rs"

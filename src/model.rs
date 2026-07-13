@@ -166,19 +166,10 @@ pub struct IlabelItem {
 }
 
 /// A label list (can belong to an object or contour).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Ilabel {
     pub name: Option<String>,
     pub items: Vec<IlabelItem>,
-}
-
-impl Default for Ilabel {
-    fn default() -> Self {
-        Ilabel {
-            name: None,
-            items: Vec::new(),
-        }
-    }
 }
 
 // ── Generic storage ──
@@ -221,7 +212,7 @@ impl Default for ImeshParams {
 // ── Mesh ──
 
 /// A mesh: triangle/quad strips with vertex and index lists.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Imesh {
     pub vert: Vec<Ipoint>,
     pub list: Vec<i32>,
@@ -233,25 +224,10 @@ pub struct Imesh {
     pub store: Istore,
 }
 
-impl Default for Imesh {
-    fn default() -> Self {
-        Imesh {
-            vert: Vec::new(),
-            list: Vec::new(),
-            vsize: 0,
-            lsize: 0,
-            flag: 0,
-            time: 0,
-            surf: 0,
-            store: Istore::default(),
-        }
-    }
-}
-
 // ── Contour ──
 
 /// A contour: a series of connected 3D points with optional per-point sizes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Icont {
     pub pts: Vec<Ipoint>,
     pub psize: i32,
@@ -261,21 +237,6 @@ pub struct Icont {
     pub sizes: Option<Vec<f32>>,
     pub label: Option<Ilabel>,
     pub store: Istore,
-}
-
-impl Default for Icont {
-    fn default() -> Self {
-        Icont {
-            pts: Vec::new(),
-            psize: 0,
-            flags: 0,
-            time: 0,
-            surf: 0,
-            sizes: None,
-            label: None,
-            store: Istore::default(),
-        }
-    }
 }
 
 // ── Object flags ──
@@ -618,12 +579,25 @@ impl Imod {
     ///
     /// Yields `(object_index, contour_index, point_index, &Ipoint)`.
     ///
-    /// ```no_run
-    /// use imodfile::Imod;
-    /// let model = Imod::load("model.mod").unwrap();
+    /// ```rust
+    /// use imodfile::{Imod, Iobj, Icont, Ipoint};
+    /// let mut model = Imod::default();
+    /// model.obj.push(Iobj {
+    ///     name: "test".into(),
+    ///     cont: vec![Icont {
+    ///         psize: 2,
+    ///         pts: vec![
+    ///             Ipoint { x: 1.0, y: 2.0, z: 3.0 },
+    ///             Ipoint { x: 4.0, y: 5.0, z: 6.0 },
+    ///         ],
+    ///         ..Icont::default()
+    ///     }],
+    ///     ..Iobj::default()
+    /// });
     /// for (oi, ci, pi, pt) in model.points() {
     ///     println!("obj {oi} cont {ci} pt {pi}: {} {} {}", pt.x, pt.y, pt.z);
     /// }
+    /// assert_eq!(model.points().count(), 2);
     /// ```
     #[must_use]
     pub fn points(&self) -> ImodPointsIter<'_> {
