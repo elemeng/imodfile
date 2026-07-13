@@ -266,4 +266,4 @@ round-trip correctness across randomly generated models.
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for the full text.
+MIT — see [LICENSE](https://github.com/elemeng/imodfile/blob/main/LICENSE) for the full text.
