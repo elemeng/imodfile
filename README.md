@@ -151,6 +151,11 @@ Ipoint { x: f32, y: f32, z: f32 }
 
 ## Key types
 
+**Most users primarily work with `Imod` (model), `Iobj` (object), `Icont` (contour),
+and `Ipoint` (3-D coordinate).** All types, flag constants, and reader/writer
+functions are re-exported at the crate root for convenience, and also available
+under their respective modules for qualified access.
+
 | Type | Description |
 |------|-------------|
 | [`Imod`] / `Model` | Top-level model — image dimensions, transforms, views, objects |
@@ -158,6 +163,11 @@ Ipoint { x: f32, y: f32, z: f32 }
 | [`Icont`] / `Contour` | A contour — open or closed series of [`Ipoint`]s |
 | [`Imesh`] / `Mesh` | Triangle/quad mesh with vertex and index lists |
 | [`Ipoint`] | Single 3-D coordinate `{ x, y, z }` |
+
+For secondary types (`Iview`, `IclipPlanes`, `Ilabel`, `Istore`, `ImeshParams`,
+`IrefImage`, `SlicerAngles`, flag constants, and the low-level
+`read_binary` / `write_binary` / `read_ascii` / `write_ascii` functions),
+import from `imodfile::model` or `imodfile::binary` / `imodfile::ascii` as needed.
 
 ## Rust API
 
