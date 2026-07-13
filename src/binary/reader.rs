@@ -93,6 +93,18 @@ impl<T: Read + Seek> ReadImod for T {}
 // ═════════════════════════════════════════════════════════════════════════════
 
 /// Read an IMOD model from a binary reader.
+///
+/// The reader must support both [`Read`] and [`Seek`].  The binary format
+/// uses big-endian byte order and a chunked structure starting with the
+/// `IMOD` magic bytes.
+///
+/// For file-path convenience see [`Imod::load`].
+///
+/// # Errors
+///
+/// Returns [`ImodError::InvalidMagic`] if the data does not start with
+/// `IMOD` magic bytes, [`ImodError::Io`] on read failures,
+/// or [`ImodError::CorruptData`] if the chunk structure is malformed.
 pub fn read_binary<R: Read + Seek>(reader: &mut R) -> ImodResult<Imod> {
     let magic = reader.read_u32()?;
     if magic != ID_IMOD {

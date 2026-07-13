@@ -14,6 +14,17 @@ use crate::model::*;
 // ═════════════════════════════════════════════════════════════════════════════
 
 /// Read an IMOD model from ASCII format.
+///
+/// The input is a line-oriented text format where lines starting with `#` are
+/// comments.  The first non-comment line must start with `imod` followed by
+/// the number of objects.
+///
+/// For file-path convenience see [`Imod::load`].
+///
+/// # Errors
+///
+/// Returns [`ImodError::CorruptData`] if the file does not follow the
+/// expected structure, or [`ImodError::Io`] on read failures.
 pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
     let mut lines = Vec::new();
     for line in BufReader::new(reader).lines() {
@@ -488,6 +499,16 @@ fn parse_object_property(obj: &mut Iobj, line: &str, cont_idx: i32, _mesh_idx: i
 // ═════════════════════════════════════════════════════════════════════════════
 
 /// Write an IMOD model to ASCII format.
+///
+/// Produces a human-readable line-oriented text file with `#` comments,
+/// object headers, contour point lists, and mesh data.
+///
+/// For file-path convenience see [`Imod::save`] (ASCII is selected when the
+/// path ends with `.txt` or `.ascii`).
+///
+/// # Errors
+///
+/// Returns [`ImodError::Io`] if the write fails.
 pub fn write_ascii<W: Write>(writer: &mut W, model: &Imod) -> ImodResult<()> {
     writeln!(writer, "# imod ascii file version 2.0")?;
     writeln!(writer)?;

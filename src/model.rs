@@ -67,10 +67,17 @@ impl<'a> Iterator for IobjPointsIter<'a> {
 // ── Primitive types ──
 
 /// A 3D point with single-precision coordinates.
+///
+/// Stored as three `f32` values representing
+/// the X, Y, and Z position in the model's coordinate space.
+/// Coordinates are typically in pixels relative to the image volume origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ipoint {
+    /// X coordinate (column / width axis).
     pub x: f32,
+    /// Y coordinate (row / height axis).
     pub y: f32,
+    /// Z coordinate (slice / depth axis).
     pub z: f32,
 }
 
@@ -84,11 +91,17 @@ impl Default for Ipoint {
     }
 }
 
-/// Current-index triple.
+/// Current-index triple tracking the selected object, contour, and point.
+///
+/// Used by IMOD's GUI to remember the cursor position.  All fields default to `-1`
+/// (nothing selected).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Iindex {
+    /// Currently selected object index, or `-1` if none.
     pub object: i32,
+    /// Currently selected contour index within that object, or `-1`.
     pub contour: i32,
+    /// Currently selected point index within that contour, or `-1`.
     pub point: i32,
 }
 
@@ -102,12 +115,19 @@ impl Default for Iindex {
     }
 }
 
-/// A single clipping plane: Ax + By + Cz + D = 0.
+/// A single clipping plane defined by the equation `Ax + By + Cz + D = 0`.
+///
+/// Points on the side of the plane toward which the normal points are kept;
+/// points on the other side are clipped (hidden).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Iplane {
+    /// Coefficient A of the plane equation.
     pub a: f32,
+    /// Coefficient B of the plane equation.
     pub b: f32,
+    /// Coefficient C of the plane equation.
     pub c: f32,
+    /// Coefficient D of the plane equation (offset from origin).
     pub d: f32,
 }
 
@@ -122,14 +142,26 @@ impl Default for Iplane {
     }
 }
 
-/// A set of clipping planes (up to `IMOD_CLIPSIZE`).
+/// A set of clipping planes (up to [`IMOD_CLIPSIZE`]).
+///
+/// Each active plane has a corresponding `normal` (direction) and `point`
+/// (a point on the plane).  The plane is defined as
+/// `dot(normal, (P - point)) >= 0` for kept geometry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IclipPlanes {
+    /// Number of active clip planes (0 to [`IMOD_CLIPSIZE`]).
     pub count: i32,
+    /// Bit flags controlling clip behaviour.
     pub flags: u32,
+    /// Transpose/rotation flags for the clip matrix.
     pub trans: u32,
+    /// Plane-select bits.
     pub plane: u32,
+    /// Plane normals (one [`Ipoint`] per active plane, up to [`IMOD_CLIPSIZE`]).
+    ///
+    /// Each normal points toward the **kept** side of its plane.
     pub normal: Vec<Ipoint>,
+    /// A point on each clip plane (one per active plane, up to [`IMOD_CLIPSIZE`]).
     pub point: Vec<Ipoint>,
 }
 
@@ -158,44 +190,72 @@ impl Default for IclipPlanes {
 
 // ── Label types ──
 
-/// A single label item.
+/// A single label item within an [`Ilabel`] list.
+///
+/// Pairs a name with an index (typically a point or contour index).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IlabelItem {
+    /// Display name for this label item.
     pub name: String,
+    /// Index this label refers to (e.g. point index within a contour).
     pub index: i32,
 }
 
-/// A label list (can belong to an object or contour).
+/// A label list that can belong to an object or contour.
+///
+/// Labels attach human-readable names to individual points or sub-regions.
+/// The optional `name` is the label-group name; the `items` vec holds individual
+/// labelled entries.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Ilabel {
+    /// Optional group name for this label set.
     pub name: Option<String>,
+    /// Individual label entries (point annotations, etc.).
     pub items: Vec<IlabelItem>,
 }
 
 // ── Generic storage ──
 
-/// A single storage item.
+/// A single item in the IMOD general-purpose storage system.
+///
+/// Storage items are key–value pairs with type-flexible values
+/// (either `f32` or `i32`).  The `flags` field indicates how to interpret
+/// the payload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IstoreItem {
+    /// Interpretation flags for this storage item.
     pub flags: u32,
+    /// Application-defined index/key for this item.
     pub index: i32,
+    /// Floating-point value (valid when `flags` indicates a float).
     pub value_f: f32,
+    /// Integer value (valid when `flags` indicates an int).
     pub value_i: i32,
 }
 
-/// General storage container (model / object / contour / mesh).
+/// General-purpose storage container attached to a model, object, contour, or mesh.
+///
+/// IMOD uses this for application-specific metadata that doesn't fit into
+/// the standard fields — e.g. custom properties from plug-ins.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Istore {
+    /// Storage items (key–value pairs).
     pub items: Vec<IstoreItem>,
 }
 
 // ── Mesh parameters ──
 
-/// Meshing parameters.
+/// Meshing parameters controlling automatic surface generation.
+///
+/// These are used by IMOD's mesh-generation algorithm and correspond
+/// to the [`ID_MEPA`] chunk content.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImeshParams {
+    /// Nine integer flags controlling meshing behaviour.
     pub flags: [i32; 9],
+    /// Ten overlap thresholds for mesh generation (one per axis/direction).
     pub overlap: [f32; 10],
+    /// Z-levels to skip when capping the mesh.
     pub cap_skip_zlist: Vec<i32>,
 }
 
@@ -212,96 +272,198 @@ impl Default for ImeshParams {
 // ── Mesh ──
 
 /// A mesh: triangle/quad strips with vertex and index lists.
+///
+/// Vertices (`vert`) are 3D coordinates; indices (`list`) reference vertices.
+/// Special sentinel values in the index list control primitive boundaries:
+///
+/// | Value | Meaning |
+/// |-------|---------|
+/// | `-1`  | End of list / end of strip |
+/// | `-21` | Begin polygon (triangle/quad) |
+/// | `-22` | End polygon |
+/// | `-23` | Begin vertex/normal polygon pair |
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Imesh {
+    /// Vertex coordinates (list of 3D points).
     pub vert: Vec<Ipoint>,
+    /// Index list into `vert` (includes sentinel values for topology).
     pub list: Vec<i32>,
+    /// Number of vertices (should equal `vert.len()`).
     pub vsize: i32,
+    /// Length of the index list (should equal `list.len()`).
     pub lsize: i32,
+    /// Mesh flags (bit field).
     pub flag: u32,
+    /// Time index for time-series data.
     pub time: u16,
+    /// Surface index this mesh belongs to.
     pub surf: u16,
+    /// General-purpose storage attached to this mesh.
     pub store: Istore,
 }
 
 // ── Contour ──
 
 /// A contour: a series of connected 3D points with optional per-point sizes.
+///
+/// Contours are the fundamental drawing primitive in IMOD.  They can represent
+/// open paths (e.g. membrane traces) or closed polygons (e.g. object boundaries).
+/// Per-point `sizes` allows variable-width display.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Icont {
+    /// Point coordinates (in model/pixel coordinates).
     pub pts: Vec<Ipoint>,
+    /// Number of points (should equal `pts.len()`).
     pub psize: i32,
+    /// Contour bit flags.
+    ///
+    /// Common values:
+    /// - `0x10` — scan-line pairs (contour stores line segments, not open/closed)
+    /// - `0x08` — draw on all Z planes
+    /// - `0x04` — wild contour (not confined to a single Z plane)
     pub flags: u32,
+    /// Time index for time-series contour data (1-based when set; 0 = no time).
     pub time: i32,
+    /// Surface index grouping contours within an object.
     pub surf: i32,
+    /// Per-point sizes for variable-width display.
+    ///
+    /// When `Some`, the length must equal `psize`.  A value of `-1.0` means
+    /// "use default size" for that point.
     pub sizes: Option<Vec<f32>>,
+    /// Optional label attached to this contour.
     pub label: Option<Ilabel>,
+    /// General-purpose storage attached to this contour.
     pub store: Istore,
 }
 
 // ── Object flags ──
 
+/// Draw contour as open (not closed to the first point).
 pub const IMOD_OBJFLAG_OPEN: u32 = 0x001;
+/// Fill contour polygons with colour.
 pub const IMOD_OBJFLAG_FILL: u32 = 0x002;
+/// Display as scattered points rather than connected contours.
 pub const IMOD_OBJFLAG_SCAT: u32 = 0x004;
+/// Flip surface normals (inside-out rendering).
 pub const IMOD_OBJFLAG_OUT: u32 = 0x008;
+/// Draw mesh in 3-D view.
 pub const IMOD_OBJFLAG_MESH: u32 = 0x010;
+/// Hide lines in 3-D mode (surface-only display).
 pub const IMOD_OBJFLAG_NOLINE: u32 = 0x020;
+/// Light both sides of surfaces.
 pub const IMOD_OBJFLAG_TWO_SIDE: u32 = 0x040;
+/// Use fill colour (from `fillred`/`fillgreen`/`fillblue`) for polygons.
 pub const IMOD_OBJFLAG_FCOLOR: u32 = 0x080;
+/// Object is hidden (not displayed).
 pub const IMOD_OBJFLAG_OFF: u32 = 0x100;
+/// Draw the object's label text in the model window.
 pub const IMOD_OBJFLAG_DRAW_LABEL: u32 = 0x200;
+/// Scale line width with zoom level.
 pub const IMOD_OBJFLAG_SCALE_WDTH: u32 = 0x400;
+/// Object contours have time indices.
 pub const IMOD_OBJFLAG_TIME: u32 = 0x800;
+/// Use the `valblack` / `valwhite` range for colour mapping.
 pub const IMOD_OBJFLAG_USE_VALUE: u32 = 0x1000;
+/// Use material colour (from `ambient`/`diffuse`/`specular`) for display.
 pub const IMOD_OBJFLAG_MCOLOR: u32 = 0x2000;
+/// Use fill colour for individual points.
 pub const IMOD_OBJFLAG_FCOLOR_PNT: u32 = 0x4000;
+/// Display points on every Z section, not only the current one.
 pub const IMOD_OBJFLAG_PNT_ON_SEC: u32 = 0x8000;
+/// Enable anti-aliased point/line drawing.
 pub const IMOD_OBJFLAG_ANTI_ALIAS: u32 = 0x10000;
 
 // ── Object ──
 
 /// A model object: contains contours, meshes, material properties, and clips.
+///
+/// Objects are the top-level grouping unit within a model.  Each object has
+/// its own display settings (colour, line width, material, clip planes, etc.)
+/// and holds a list of contours and meshes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Iobj {
+    /// Object name (max [`IOBJ_STRSIZE`] bytes when serialised).
     pub name: String,
+    /// Extra integer array (16 entries, padded to 64 bytes in the binary format).
+    ///
+    /// In the IMOD C struct this is a fixed-size `int extra[16]` field used for
+    /// backward-compatible extensions.  Most entries are zero; the first few may
+    /// carry contour count, flags, axis, and draw mode on older files.
     pub extra: Vec<i32>,
+    /// Contours belonging to this object.
     pub cont: Vec<Icont>,
+    /// Meshes belonging to this object.
     pub mesh: Vec<Imesh>,
+    /// Number of contours (should track `cont.len()`).
     pub contsize: i32,
+    /// Number of real meshes (non-thickness meshes, should track `mesh.len()`).
     pub meshsize: i32,
+    /// Surface count for mesh subdivision.
     pub surfsize: i32,
+    /// Object bit flags (see [`IMOD_OBJFLAG_OPEN`] etc.).
     pub flags: u32,
+    /// Slice axis: `0` = Z (default), `1` = Y, `2` = X.
     pub axis: i32,
+    /// 3-D drawing mode (`1` = filled, `2` = mesh, etc.).
     pub drawmode: i32,
+    /// Object colour — red component in `[0, 1]`.
     pub red: f32,
+    /// Object colour — green component in `[0, 1]`.
     pub green: f32,
+    /// Object colour — blue component in `[0, 1]`.
     pub blue: f32,
+    /// Point-draw size (radius in pixels).
     pub pdrawsize: i32,
+    /// Symbol shape for points (`0` = circle, `1` = square, etc.).
     pub symbol: u8,
+    /// Symbol size multiplier.
     pub symsize: u8,
+    /// Line width for 2-D display (pixels).
     pub linewidth2: u8,
+    /// Line width for 3-D display (pixels).
     pub linewidth: u8,
+    /// Line style (`0` = solid, `1` = dashed, etc.).
     pub linesty: u8,
+    /// Symbol flags (bit field for symbol drawing options).
     pub symflags: u8,
+    /// Symbol padding byte (reserved).
     pub sympad: u8,
+    /// Object transparency (`0` = opaque, `255` = fully transparent).
     pub trans: u8,
+    /// Material ambient intensity (`0`–`255`).
     pub ambient: u8,
+    /// Material diffuse intensity (`0`–`255`).
     pub diffuse: u8,
+    /// Material specular intensity (`0`–`255`).
     pub specular: u8,
+    /// Material shininess exponent (`0`–`255`).
     pub shininess: u8,
+    /// Fill colour — red component (`0`–`255`).
     pub fillred: u8,
+    /// Fill colour — green component (`0`–`255`).
     pub fillgreen: u8,
+    /// Fill colour — blue component (`0`–`255`).
     pub fillblue: u8,
+    /// Mesh quality / subdivision level.
     pub quality: u8,
+    /// Material flags word 2 (extended material properties).
     pub mat2: i32,
+    /// Black (low) value for colour-mapped display.
     pub valblack: u8,
+    /// White (high) value for colour-mapped display.
     pub valwhite: u8,
+    /// Material flags word 2 as a byte-sized value (legacy field).
     pub matflags2: i32,
+    /// Mesh thickness in pixels (when rendered as thickened mesh).
     pub mesh_thickness: u8,
+    /// Clipping planes applied to this object.
     pub clips: IclipPlanes,
+    /// Optional label for this object.
     pub label: Option<Ilabel>,
+    /// Optional meshing parameters for automatic surface generation.
     pub mesh_param: Option<ImeshParams>,
+    /// General-purpose storage attached to this object.
     pub store: Istore,
 }
 
@@ -367,12 +529,19 @@ impl Default for Iobj {
 
 // ── Slicer angles ──
 
-/// Slicer angle/time data.
+/// Slicer angle/time data from the IMOD slicer window.
+///
+/// Each entry records a rotation angle and centre position at a given time point,
+/// used for controlling the oblique-slicer tool.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlicerAngles {
+    /// Time point index.
     pub time: i32,
+    /// Three rotation angles (pitch, yaw, roll in degrees).
     pub angles: [f32; 3],
+    /// Rotation centre in model coordinates.
     pub center: Ipoint,
+    /// Label identifying this angle set (max [`ANGLE_STRSIZE`] bytes).
     pub label: String,
 }
 
@@ -389,13 +558,21 @@ impl Default for SlicerAngles {
 
 // ── Reference image ──
 
-/// Reference image transforms.
+/// Reference image transforms for image alignment.
+///
+/// Used when a model is transformed relative to its original image stack
+/// (e.g. after alignment or rotation in the IMOD tilt-series workflow).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrefImage {
+    /// Current scale factors applied to the image relative to the reference.
     pub cscale: Ipoint,
+    /// Current translation applied to the image relative to the reference.
     pub ctrans: Ipoint,
+    /// Current rotation applied to the image relative to the reference.
     pub crot: Ipoint,
+    /// Original translation (before alignment).
     pub otrans: Ipoint,
+    /// Original rotation (before alignment).
     pub orot: Ipoint,
 }
 
@@ -418,26 +595,50 @@ impl Default for IrefImage {
 // ── View ──
 
 /// A camera/view configuration.
+///
+/// Stores the perspective, orientation, and clip settings for one saved
+/// camera position in the 3-D viewer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Iview {
+    /// Vertical field of view in degrees.
     pub fovy: f32,
+    /// Viewing radius (in model units).
     pub rad: f32,
+    /// Display aspect ratio (width / height).
     pub aspect: f32,
+    /// Near clipping plane distance.
     pub cnear: f32,
+    /// Far clipping plane distance.
     pub cfar: f32,
+    /// Camera rotation (Euler angles in degrees).
     pub rot: Ipoint,
+    /// Camera translation in model coordinates.
     pub trans: Ipoint,
+    /// Camera scale factors per axis.
     pub scale: Ipoint,
+    /// World-mode flags controlling light and coordinate-space settings.
+    ///
+    /// Default is `0x0010` (`VIEW_WORLD_LIGHT`).
     pub world: u32,
+    /// 4×4 view matrix (row-major, identity = default).
     pub mat: [f32; 16],
+    /// View label (max [`VIEW_STRSIZE`] bytes).
     pub label: String,
+    /// X position of the light source.
     pub lightx: f32,
+    /// Y position of the light source.
     pub lighty: f32,
+    /// Z position of the light source / focal plane distance.
     pub plax: f32,
+    /// Depth-cue start distance (where dimming begins).
     pub dcstart: f32,
+    /// Depth-cue end distance (where dimming is complete).
     pub dcend: f32,
+    /// Clip planes applied to this view.
     pub clips: IclipPlanes,
+    /// Per-object view override data (raw bytes for each object).
     pub objview: Vec<u8>,
+    /// Number of object-view overrides.
     pub objvsize: i32,
 }
 
@@ -478,56 +679,113 @@ impl Default for Iview {
 
 // ── Model flags ──
 
+/// Model has been flipped in Y and Z (image orientation flag).
 pub const IMODF_FLIPYZ: u32 = 0x0001;
+/// File was saved as "new to 3dmod" format (IMOD ≥ 4.0).
 pub const IMODF_NEW_TO_3DMOD: u32 = 0x0002;
+/// Tilt-series alignment is valid.
 pub const IMODF_TILTOK: u32 = 0x0004;
+/// The old transform origin is relative to the image centre.
 pub const IMODF_OTRANS_ORIGIN: u32 = 0x0008;
+/// Z values stored as `z - 0.5` (IMOD convention for pixel centres).
 pub const IMODF_Z_FROM_MINUSPT5: u32 = 0x0010;
+/// Material block 1 stores byte values (not integers).
 pub const IMODF_MAT1_IS_BYTES: u32 = 0x0020;
+/// Model supports multiple clip planes per object.
 pub const IMODF_MULTIPLE_CLIP: u32 = 0x0040;
+/// Model stores mesh thickness data.
 pub const IMODF_HAS_MESH_THICK: u32 = 0x0080;
+/// Image was rotated 90° around X when loaded.
 pub const IMODF_ROT90X: u32 = 0x0100;
 
 // ── Top-level model ──
 
 /// The top-level IMOD model structure.
+///
+/// A model holds a list of objects, image dimensions, coordinate transforms,
+/// view settings, slicer angles, and general-purpose storage.
+///
+/// ## Round-trip note
+///
+/// The binary writer always ORs the flags
+/// [`IMODF_MAT1_IS_BYTES`] | [`IMODF_MULTIPLE_CLIP`] | [`IMODF_HAS_MESH_THICK`]
+/// into the stored value, matching the behaviour of the IMOD C library
+/// (`imodel_write`).  After a write–read cycle, these three flag bits will
+/// always be set regardless of their original value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Imod {
+    /// Model name (max `IMOD_STRSIZE` bytes when serialised).
+    /// Default is `"IMOD-NewModel"`.
     pub name: String,
+    /// List of objects in this model.
     pub obj: Vec<Iobj>,
+    /// Number of objects (should track `obj.len()`).
     pub objsize: i32,
+    /// Model-level bit flags (see [`IMODF_FLIPYZ`] etc.).
     pub flags: u32,
+    /// Default 3-D drawing mode for new objects.
     pub drawmode: i32,
+    /// GUI mouse mode at save time.
     pub mousemode: i32,
+    /// Black (low) image level for display mapping.
     pub blacklevel: i32,
+    /// White (high) image level for display mapping.
     pub whitelevel: i32,
+    /// Image width in pixels (X dimension).
     pub xmax: i32,
+    /// Image height in pixels (Y dimension).
     pub ymax: i32,
+    /// Image depth in pixels / slices (Z dimension).
     pub zmax: i32,
+    /// X offset applied to model coordinates (in pixels).
     pub xoffset: f32,
+    /// Y offset applied to model coordinates.
     pub yoffset: f32,
+    /// Z offset applied to model coordinates.
     pub zoffset: f32,
+    /// X scale factor applied to model coordinates.
     pub xscale: f32,
+    /// Y scale factor applied to model coordinates.
     pub yscale: f32,
+    /// Z scale factor applied to model coordinates.
     pub zscale: f32,
+    /// Currently selected object/contour/point index.
     pub cindex: Iindex,
+    /// Current time index for time-series data.
     pub ctime: i32,
+    /// Maximum time index across all objects.
     pub tmax: i32,
+    /// Pixel size in physical units (e.g. nanometres per pixel).
     pub pixsize: f32,
+    /// Units flag: `0` = unspecified, `1` = mm, `2` = µm, `3` = nm.
     pub units: i32,
+    /// Checksum (unused in practice, written as 0).
     pub csum: u32,
+    /// Model rotation angle α (Euler / scene-rotation angle).
     pub alpha: f32,
+    /// Model rotation angle β.
     pub beta: f32,
+    /// Model rotation angle γ.
     pub gamma: f32,
+    /// Saved camera views.
     pub view: Vec<Iview>,
+    /// Index of the currently active view.
     pub cview: i32,
+    /// Number of views (should track `view.len()`).
     pub viewsize: i32,
+    /// Index of the currently selected object group.
     pub cur_obj_group: i32,
+    /// Index of the currently selected mesh surface.
     pub cur_mesh_surf: i32,
+    /// X/Y binning factor (for montage / large-image support).
     pub xybin: i32,
+    /// Z binning factor.
     pub zbin: i32,
+    /// Optional reference-image transforms.
     pub ref_image: Option<IrefImage>,
+    /// Slicer angle/time records.
     pub slicer_angles: Vec<SlicerAngles>,
+    /// General-purpose storage attached to this model.
     pub store: Istore,
 }
 
@@ -539,7 +797,7 @@ impl Default for Imod {
             objsize: 0,
             flags: IMODF_NEW_TO_3DMOD | IMODF_Z_FROM_MINUSPT5,
             drawmode: 1,
-            mousemode: 0, // IMOD_MMOVIE
+            mousemode: 0,
             blacklevel: 0,
             whitelevel: 255,
             xmax: 1,
@@ -618,6 +876,12 @@ impl Imod {
     /// let model = Imod::load("model.mod").unwrap();
     /// println!("{} objects", model.obj.len());
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImodError::Io`] if the file cannot be opened,
+    /// [`ImodError::InvalidMagic`] if the format is not recognised,
+    /// or [`ImodError::CorruptData`] if the file is truncated or malformed.
     pub fn load(path: &str) -> crate::error::ImodResult<Self> {
         let file = std::fs::File::open(path).map_err(|e| {
             crate::error::ImodError::Io(std::io::Error::new(
@@ -648,6 +912,10 @@ impl Imod {
     /// model.save("output.mod").unwrap();
     /// model.save("output.txt").unwrap();   // ASCII
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImodError::Io`] if the file cannot be created or written.
     pub fn save(&self, path: &str) -> crate::error::ImodResult<()> {
         let file = std::fs::File::create(path).map_err(|e| {
             crate::error::ImodError::Io(std::io::Error::new(
@@ -673,6 +941,10 @@ impl Imod {
     /// let model = Imod::load("model.mod").unwrap();
     /// model.save_points("points.txt").unwrap();
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`std::io::Error`] if the file cannot be created or written.
     pub fn save_points(&self, path: &str) -> std::io::Result<()> {
         let file = std::fs::File::create(path)?;
         let mut writer = std::io::BufWriter::new(file);
@@ -683,6 +955,26 @@ impl Imod {
     ///
     /// Contours are separated by an empty row.  Each line is `x y z`.
     /// Scattered-point objects use the same format as regular contours.
+    ///
+    /// ```
+    /// use imodfile::{Imod, Iobj, Icont, Ipoint};
+    /// let mut model = Imod::default();
+    /// model.obj.push(Iobj {
+    ///     name: "test".into(),
+    ///     cont: vec![Icont {
+    ///         psize: 2,
+    ///         pts: vec![
+    ///             Ipoint { x: 1.0, y: 2.0, z: 3.0 },
+    ///             Ipoint { x: 4.0, y: 5.0, z: 6.0 },
+    ///         ],
+    ///         ..Icont::default()
+    ///     }],
+    ///     ..Iobj::default()
+    /// });
+    /// let out = model.to_points();
+    /// assert!(out.starts_with("1 2 3"));
+    /// assert!(out.contains("4 5 6"));
+    /// ```
     #[must_use]
     pub fn to_points(&self) -> String {
         use std::fmt::Write;
@@ -703,6 +995,24 @@ impl Imod {
     /// Write all points from all objects/contours to a writer.
     ///
     /// Contours are separated by an empty row.
+    ///
+    /// ```
+    /// use std::io::Cursor;
+    /// use imodfile::{Imod, Iobj, Icont, Ipoint};
+    /// let mut model = Imod::default();
+    /// model.obj.push(Iobj {
+    ///     name: "test".into(),
+    ///     cont: vec![Icont {
+    ///         psize: 1,
+    ///         pts: vec![Ipoint { x: 7.0, y: 8.0, z: 9.0 }],
+    ///         ..Icont::default()
+    ///     }],
+    ///     ..Iobj::default()
+    /// });
+    /// let mut buf = Vec::new();
+    /// model.write_points(&mut Cursor::new(&mut buf)).unwrap();
+    /// assert!(String::from_utf8_lossy(&buf).contains("7 8 9"));
+    /// ```
     pub fn write_points<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
         for obj in &self.obj {
             for (ci, cont) in obj.cont.iter().enumerate() {

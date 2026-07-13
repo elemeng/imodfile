@@ -73,6 +73,22 @@ trait WriteImod: Write + Seek {
 impl<T: Write + Seek> WriteImod for T {}
 
 /// Write an IMOD model to a binary writer.
+///
+/// The writer must support both [`Write`] and [`Seek`].  All integers and
+/// floats are written in big-endian byte order as a chunked structure.
+///
+/// For file-path convenience see [`Imod::save`].
+///
+/// # Notes
+///
+/// The writer always ORs the flags
+/// [`IMODF_MAT1_IS_BYTES`] | [`IMODF_MULTIPLE_CLIP`] | [`IMODF_HAS_MESH_THICK`]
+/// into the stored flags, matching the behaviour of the IMOD C library
+/// (`imodel_write`).
+///
+/// # Errors
+///
+/// Returns [`ImodError::Io`] if the write fails.
 pub fn write_binary<W: Write + Seek>(writer: &mut W, model: &Imod) -> ImodResult<()> {
     // Set writing flags (same as C imodel_write: mod->flags |= IMODF_MAT1_IS_BYTES | ...)
     let write_flags = model.flags
