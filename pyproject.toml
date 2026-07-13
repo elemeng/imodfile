@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "imodfile"
-version = "0.2.1"
+version = "0.2.2"
 description = "A pure-Rust IMOD model file decoder/encoder — binary & ASCII, with Python bindings"
 readme = "README.md"
 license = { text = "MIT" }
