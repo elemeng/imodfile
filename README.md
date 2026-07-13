@@ -215,32 +215,32 @@ round-trip correctness across randomly generated models.
 ## Read/write flow
 
 ```text
-               ┌──────────────────┐
-               │  imodfile crate  │
-               └───────┬──────────┘
-                       │
-            ┌──────────┴──────────┐
-            ▼                     ▼
-    ┌───────────────┐    ┌───────────────┐
-    │  Imod::load()  │    │  Imod::save()  │
-    │    / read()    │    │    / write()   │
-    └───────┬───────┘    └───────┬───────┘
-            │                     │
-    ┌───────┴───────┐    ┌───────┴───────┐
-    │  detect       │    │  path ends    │
-    │  format       │    │  with .txt?   │
-    └───────┬───────┘    └───────┬───────┘
-            │                     │
-    ┌───────┴───────┐    ┌───────┴───────┐
-    ▼               ▼    ▼               ▼
- ┌──────┐    ┌──────────┐ ┌──────────┐    ┌──────┐
- │binary│    │  ASCII   │ │  ASCII   │    │binary│
- │reader│    │  reader  │ │  writer  │    │writer│
- └──────┘    └──────────┘ └──────────┘    └──────┘
-      │            │            │              │
-      ▼            ▼            ▼              ▼
-   .mod file   .txt file    .txt file      .mod file
-   (binary)    (ASCII)      (ASCII)        (binary)
+                ┌──────────────────┐
+                │  imodfile crate  │
+                └─────────┬────────┘
+                          │
+            ┌─────────────┴─────────────┐
+            ▼                           ▼
+    ┌───────────────┐           ┌───────────────┐
+    │  Imod::load() │           │  Imod::save() │
+    │    / read()   │           │    / write()  │
+    └───────┬───────┘           └───────┬───────┘
+            │                           │
+    ┌───────┴───────┐           ┌───────┴───────┐
+    │  detect       │           │  path ends    │
+    │  format       │           │  with .txt?   │
+    └───────┬───────┘           └───────┬───────┘
+            │                           │
+    ┌───────┴───────┐           ┌───────┴───────┐
+    ▼               ▼           ▼               ▼
+ ┌──────┐    ┌──────────┐  ┌──────────┐      ┌──────┐
+ │binary│    │  ASCII   │  │  ASCII   │      │binary│
+ │reader│    │  reader  │  │  writer  │      │writer│
+ └──────┘    └──────────┘  └──────────┘      └──────┘
+      │            │             │               │
+      ▼            ▼             ▼               ▼
+  .mod file   .txt file      .txt file       .mod file
+   (binary)    (ASCII)       (ASCII)          (binary)
 ```
 
 ## Modules
