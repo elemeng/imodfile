@@ -5,13 +5,13 @@ build-backend = "maturin"
 [project]
 name = "imodfile"
 dynamic = ["version"]
-description = "Read, write, and inspect IMOD model files — binary & ASCII, with Python bindings"
-readme = "README.md"
+description = "Read, write, and inspect IMOD model files (.mod) from Python"
+readme = "README_PYPI.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.8"
 authors = [{ name = "imodfile contributors" }]
-keywords = ["imod", "cryo-em", "electron-microscopy", "tomography", "model", "3d"]
+keywords = ["imod", "cryo-em", "electron-microscopy", "tomography", "model", "3d", "python"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -42,7 +42,7 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/elemeng/imodfile"
 Repository = "https://github.com/elemeng/imodfile"
-Documentation = "https://docs.rs/imodfile"
+Documentation = "https://github.com/elemeng/imodfile#python-api"
 Issues = "https://github.com/elemeng/imodfile/issues"
 Changelog = "https://github.com/elemeng/imodfile/releases"
 

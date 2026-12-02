@@ -1,0 +1,161 @@
+# imodfile
+
+**Read, write, and inspect IMOD model files (`.mod`) from Python.**
+
+[![PyPI](https://img.shields.io/pypi/v/imodfile.svg)](https://pypi.org/project/imodfile/)
+[![CI](https://github.com/elemeng/imodfile/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/elemeng/imodfile/actions)
+[![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/elemeng/imodfile/blob/master/LICENSE)
+
+`imodfile` reads and writes the `.mod` model files used by the
+[IMOD](https://bio3d.colorado.edu/imod/) electron microscopy toolkit.
+It supports both the binary and ASCII formats and exposes contours, meshes,
+and 3-D point coordinates as NumPy arrays.
+
+The package is a compiled extension with abi3 wheels — no compiler needed for
+`pip install`.
+
+## Install
+
+```bash
+pip install imodfile
+```
+
+Requires Python 3.8+ on Linux, macOS, or Windows. NumPy is installed
+automatically.
+
+## Quick start
+
+```python
+import imodfile
+import numpy as np
+
+model = imodfile.load("cells.mod")
+
+print(model.name)  # "IMOD-NewModel"
+print(model.image_size)  # (1024, 1024, 300)
+print(model.pixel_size)  # 0.868
+print(len(model))  # number of objects
+
+for obj in model.objects:
+    print(obj.name, obj.color)
+    for cont in obj.contours:
+        pts = cont.points  # (N, 3) float32 ndarray
+        print(pts.shape, cont.surface, cont.time)
+```
+
+`imodfile.load()` auto-detects binary and ASCII files.
+
+## Create, modify, and save
+
+```python
+import imodfile
+import numpy as np
+
+model = imodfile.Model()
+model.name = "new model"
+model.image_size = (1024, 1024, 300)
+model.pixel_size = 0.868
+
+obj = model.add_object()
+obj.name = "mitochondria"
+obj.color = (1.0, 0.0, 0.0)  # RGB, each in [0, 1]
+
+cont = obj.add_contour()
+cont.points = np.array(
+    [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+    dtype=np.float32,
+)
+cont.surface = 1
+cont.time = 1
+
+model.save("output.mod")  # binary
+model.save("output.txt")  # ASCII
+model.save_points("points.txt")  # x y z text dump
+```
+
+## API
+
+### Module
+
+| API | Description |
+|-----|-------------|
+| `imodfile.load(path)` → `Model` | Load a `.mod` or ASCII file (auto-detected) |
+| `imodfile.Model()` | Create an empty model |
+| `imodfile.__version__` | Installed package version |
+
+### `Model`
+
+| API | Description |
+|-----|-------------|
+| `name`, `image_size`, `pixel_size` | Model metadata (read/write) |
+| `objects` → `list[Object]` | All objects |
+| `add_object()` → `Object` | Create a new empty object |
+| `remove_object(index)` | Remove an object |
+| `points()` → `ndarray (N, 3)` | All contour points as float32 |
+| `save(path)` | Write binary, or ASCII if the path ends in `.txt`/`.ascii` |
+| `save_points(path)` | Write all points as text |
+| `len(model)` | Number of objects |
+
+### `Object`
+
+| API | Description |
+|-----|-------------|
+| `name`, `color`, `flags` | Object metadata (read/write) |
+| `contours` → `list[Contour]` | All contours |
+| `meshes` → `list[Mesh]` | All meshes |
+| `add_contour()` → `Contour` | Create a new empty contour |
+| `remove_contour(index)` | Remove a contour |
+| `add_mesh()` → `Mesh` | Create a new empty mesh |
+| `points()` → `ndarray (N, 3)` | All contour points in this object |
+| `len(obj)` | Number of contours |
+
+### `Contour`
+
+| API | Description |
+|-----|-------------|
+| `points` | `(N, 3)` float32 array (read/write) |
+| `psize` | Number of points (read-only) |
+| `surface`, `time`, `flags` | Contour metadata (read/write) |
+
+### `Mesh`
+
+| API | Description |
+|-----|-------------|
+| `vertices` | `(N, 3)` float32 array (read/write) |
+| `indices` | Index list with sentinels (`-1` end, `-22` polygon end, …) |
+
+Point arrays returned by getters are copies. Assign a new `(N, 3)` float32
+array to update points. Object and contour handles are positional: after
+removing an item, handles that referred to later items raise `IndexError`.
+
+## Formats
+
+| Format | Read | Write |
+|--------|:----:|:-----:|
+| Binary (big-endian) | ✓ | ✓ |
+| ASCII text | ✓ | ✓ |
+| Legacy V0.1 | ✓ | — |
+
+All common chunk types are supported: objects, contours, meshes, materials,
+clip planes, labels, point sizes, views, slicer angles, reference transforms,
+meshing parameters, and general-purpose storage.
+
+## Errors
+
+- `FileNotFoundError` — the input path does not exist.
+- `ValueError` — the file is not valid IMOD data.
+- `OSError` — another I/O error occurred.
+
+## Type hints
+
+The wheel bundles an `imodfile.pyi` stub with `py.typed`, so editors and type
+checkers see the full API (NumPy array shapes included).
+
+## Links
+
+- Source code and issues: <https://github.com/elemeng/imodfile>
+- Release notes: <https://github.com/elemeng/imodfile/releases>
+
+## License
+
+MIT — see [LICENSE](https://github.com/elemeng/imodfile/blob/master/LICENSE).
