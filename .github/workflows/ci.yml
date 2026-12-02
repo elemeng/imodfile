@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
-    branches: [main]
+    branches: [master]
 
 jobs:
   rust:
@@ -19,19 +19,23 @@ jobs:
           components: clippy
 
       - name: Build
-        run: cargo build
+        run: cargo build --locked
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --features python --locked -- -D warnings
 
       - name: Doc
-        run: cargo doc --no-deps
+        run: cargo doc --no-deps --locked
 
   python:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.13"]
 
     steps:
       - uses: actions/checkout@v4
@@ -42,19 +46,34 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
-      - name: Install maturin
-        run: pip install maturin
+      - name: Install uv
+        run: pip install uv
+
+      - name: Sync environment
+        run: uv sync --locked
+
+      - name: Lint, format, and type check
+        if: matrix.python-version == '3.13'
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run ty check
 
       - name: Build wheel
-        run: maturin build --features python
+        run: uv run maturin build --release --locked --features python --out dist
 
-      - name: Install wheel
-        run: pip install --force-reinstall --no-deps target/wheels/imodfile-*.whl
+      - name: Build sdist
+        if: matrix.python-version == '3.13'
+        run: uv run maturin sdist --out dist
 
-      - name: Install test dependencies
-        run: pip install pytest numpy
+      - name: Check distribution metadata
+        if: matrix.python-version == '3.13'
+        run: uvx twine check dist/*
+
+      - name: Install built wheel
+        run: uv pip install --force-reinstall --no-deps dist/imodfile-*.whl
 
       - name: Python tests
-        run: python -m pytest tests/test_python.py -v
+        run: uv run --no-sync pytest tests/test_python.py -v

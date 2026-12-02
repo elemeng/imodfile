@@ -6,33 +6,37 @@ Run with: python -m pytest tests/test_python.py -v
 
 import importlib.util
 import os
-import sys
 
 import numpy as np
+import pytest
 
-# ── locate the compiled .so ──────────────────────────────────────────────
+# Prefer the installed wheel (what PyPI users get); fall back to a locally
+# built shared object for development without installing.
+try:
+    import imodfile
+except ImportError:
+    _so_paths = [
+        # typical maturin build locations
+        "target/release/libimodfile.so",
+        "target/debug/libimodfile.so",
+    ]
 
-_so_paths = [
-    # typical maturin develop location
-    "target/debug/libimodfile.so",
-    # typical maturin build location
-    "target/release/libimodfile.so",
-]
+    _mod = None
+    for _p in _so_paths:
+        if os.path.exists(_p):
+            _spec = importlib.util.spec_from_file_location("imodfile", _p)
+            if _spec is not None and _spec.loader is not None:
+                _mod = importlib.util.module_from_spec(_spec)
+                _spec.loader.exec_module(_mod)
+                break
 
-_mod = None
-for _p in _so_paths:
-    if os.path.exists(_p):
-        _spec = importlib.util.spec_from_file_location("imodfile", _p)
-        if _spec:
-            _mod = importlib.util.module_from_spec(_spec)
-            _spec.loader.exec_module(_mod)
-            break
-
-if _mod is None:
-    raise ImportError(
-        "imodfile not found. Build with: maturin build --features python && pip install target/wheels/imodfile-*.whl"
-    )
-imodfile = _mod
+    if _mod is None:
+        raise ImportError(
+            "imodfile not found. Build with: "
+            "maturin build --release --features python && "
+            "pip install target/wheels/imodfile-*.whl"
+        ) from None
+    imodfile = _mod
 
 
 # ── helpers ──────────────────────────────────────────────────────────────
@@ -161,7 +165,6 @@ def test_modify_contour_points():
     """Modify an existing contour's points."""
     model = _load_test_model()
     cont = model.objects[0].contours[0]
-    old_shape = cont.points.shape
 
     cont.points = np.array([[100, 200, 300], [400, 500, 600]], dtype=np.float32)
     assert cont.psize == 2
@@ -242,8 +245,10 @@ def test_save_points(tmp_path):
         lines = f.read().strip().split("\n")
 
     # 7 contours × 2 points = 14 coordinate lines + 6 blank-line separators
-    coord_lines = [l for l in lines if l.strip()]
-    assert len(coord_lines) == 14, f"expected 14 coordinate lines, got {len(coord_lines)}"
+    coord_lines = [line for line in lines if line.strip()]
+    assert len(coord_lines) == 14, (
+        f"expected 14 coordinate lines, got {len(coord_lines)}"
+    )
 
 
 def test_repr():
@@ -266,7 +271,44 @@ def test_invalid_points_shape():
     model = _load_test_model()
     cont = model.objects[0].add_contour()
 
-    import pytest
-
     with pytest.raises((ValueError, TypeError)):
         cont.points = np.array([1, 2, 3], dtype=np.float32)  # 1D, not (N,3)
+
+
+def test_version():
+    """__version__ is exposed and non-empty."""
+    assert isinstance(imodfile.__version__, str)
+    assert imodfile.__version__
+
+
+def test_missing_file():
+    """Loading a nonexistent path raises FileNotFoundError."""
+    with pytest.raises(FileNotFoundError):
+        imodfile.load("/nonexistent/path/to/model.mod")
+
+
+def test_invalid_model_file(tmp_path):
+    """Loading a non-IMOD file raises ValueError."""
+    path = tmp_path / "not_a_model.mod"
+    path.write_text("this is not an IMOD model")
+    with pytest.raises(ValueError):
+        imodfile.load(str(path))
+
+
+def test_stale_object_handle():
+    """A removed object's handle raises IndexError instead of crashing."""
+    model = _load_test_model()
+    obj = model.objects[0]
+    model.remove_object(0)
+    with pytest.raises(IndexError):
+        _ = obj.name
+
+
+def test_stale_contour_handle():
+    """A removed contour's handle raises IndexError instead of crashing."""
+    model = _load_test_model()
+    obj = model.objects[0]
+    cont = obj.contours[-1]
+    obj.remove_contour(len(obj) - 1)
+    with pytest.raises(IndexError):
+        _ = cont.points

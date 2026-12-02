@@ -35,19 +35,25 @@ Basic usage::
     model.save_points("points.txt")     # point dump
 """
 
-from typing import List, Tuple, Optional
 import numpy as np
 import numpy.typing as npt
 
 # Re-exported types
 __all__ = [
-    "Model", "Object", "Contour", "Mesh",
+    "Model",
+    "Object",
+    "Contour",
+    "Mesh",
     "load",
+    "__version__",
 ]
+
+__version__: str
+"""Version of the installed ``imodfile`` package."""
 
 # ── type aliases ──
 
-_Float3 = Tuple[float, float, float]
+_Float3 = tuple[float, float, float]
 _PointsArray = npt.NDArray[np.float32]  # shape (N, 3)
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -88,7 +94,6 @@ class Contour:
 
     @points.setter
     def points(self, arr: _PointsArray) -> None: ...
-
     @property
     def psize(self) -> int:
         """Number of points (read-only, derived from ``.points``)."""
@@ -104,7 +109,6 @@ class Contour:
 
     @surface.setter
     def surface(self, val: int) -> None: ...
-
     @property
     def time(self) -> int:
         """Time index for time-series data.  Default is 0.
@@ -114,20 +118,18 @@ class Contour:
 
     @time.setter
     def time(self, val: int) -> None: ...
-
     @property
     def flags(self) -> int:
         """Bit flags.  Common values::
 
-            ``0x10``  — contour has scan-line pairs (not open/closed)
-            ``0x08``  — draw on all planes regardless of Z
-            ``0x04``  — wild contour (not in one Z plane)
+        ``0x10``  — contour has scan-line pairs (not open/closed)
+        ``0x08``  — draw on all planes regardless of Z
+        ``0x04``  — wild contour (not in one Z plane)
         """
         ...
 
     @flags.setter
     def flags(self, val: int) -> None: ...
-
     def __repr__(self) -> str:
         """e.g. ``Contour(points=42, surface=0)``"""
         ...
@@ -162,9 +164,8 @@ class Mesh:
 
     @vertices.setter
     def vertices(self, arr: _PointsArray) -> None: ...
-
     @property
-    def indices(self) -> List[int]:
+    def indices(self) -> list[int]:
         """Index list into the vertex array.
 
         Contains vertex indices and negative sentinels
@@ -177,8 +178,7 @@ class Mesh:
         ...
 
     @indices.setter
-    def indices(self, val: List[int]) -> None: ...
-
+    def indices(self, val: list[int]) -> None: ...
     def __repr__(self) -> str:
         """e.g. ``Mesh(vertices=128, indices=384)``"""
         ...
@@ -206,7 +206,6 @@ class Object:
 
     @name.setter
     def name(self, val: str) -> None: ...
-
     @property
     def color(self) -> _Float3:
         """RGB colour as ``(red, green, blue)``, each in [0, 1].
@@ -219,7 +218,6 @@ class Object:
 
     @color.setter
     def color(self, val: _Float3) -> None: ...
-
     @property
     def flags(self) -> int:
         """Bit flags for display and drawing properties.
@@ -243,16 +241,15 @@ class Object:
 
     @flags.setter
     def flags(self, val: int) -> None: ...
-
     @property
-    def contours(self) -> List[Contour]:
+    def contours(self) -> list[Contour]:
         """List of contours belonging to this object.
 
         Use ``.add_contour()`` and ``.remove_contour()`` to modify."""
         ...
 
     @property
-    def meshes(self) -> List[Mesh]:
+    def meshes(self) -> list[Mesh]:
         """List of meshes belonging to this object.
 
         Use ``.add_mesh()`` to create new meshes."""
@@ -272,6 +269,11 @@ class Object:
     def remove_contour(self, index: int) -> None:
         """Remove a contour by its index.
 
+        .. warning::
+           Contour handles are positional.  Removing a contour invalidates
+           the handles of every contour that followed it; using such a
+           handle raises ``IndexError``.
+
         Raises ``IndexError`` if the index is out of range."""
         ...
 
@@ -283,8 +285,8 @@ class Object:
         """All contour points in this object, concatenated into a single
         (N, 3) float32 array.
 
-        This is a zero-allocation view when used from Rust, but returns
-        a copied numpy array to Python."""
+        The returned array is a copy, so mutating it does not update
+        the model."""
         ...
 
     def __len__(self) -> int:
@@ -314,7 +316,13 @@ class Model:
         for obj in model.objects:
             for cont in obj.contours:
                 ...
+
+    A new, empty model can also be created directly with ``Model()``.
     """
+
+    def __init__(self) -> None:
+        """Create a new, empty model."""
+        ...
 
     @property
     def name(self) -> str:
@@ -323,9 +331,8 @@ class Model:
 
     @name.setter
     def name(self, val: str) -> None: ...
-
     @property
-    def image_size(self) -> Tuple[int, int, int]:
+    def image_size(self) -> tuple[int, int, int]:
         """Image dimensions as ``(xmax, ymax, zmax)``.
 
         These are typically the pixel dimensions of the tomogram or image
@@ -338,8 +345,7 @@ class Model:
         ...
 
     @image_size.setter
-    def image_size(self, val: Tuple[int, int, int]) -> None: ...
-
+    def image_size(self, val: tuple[int, int, int]) -> None: ...
     @property
     def pixel_size(self) -> float:
         """Pixel size in physical units (e.g. nanometres).
@@ -350,16 +356,15 @@ class Model:
 
     @pixel_size.setter
     def pixel_size(self, val: float) -> None: ...
-
     @property
-    def objects(self) -> List[Object]:
+    def objects(self) -> list[Object]:
         """List of objects in this model.
 
         Use ``.add_object()`` and ``.remove_object()`` to modify."""
         ...
 
     @staticmethod
-    def load(path: str) -> "Model":
+    def load(path: str) -> Model:
         """Load a model file.
 
         Automatically detects binary vs ASCII format from file contents.
@@ -372,7 +377,8 @@ class Model:
 
         Raises:
             FileNotFoundError: The file does not exist.
-            IOError: The file is not a valid IMOD model.
+            ValueError: The file is not a valid IMOD model.
+            OSError: Another I/O error occurred while reading.
 
         Example::
 
@@ -434,6 +440,11 @@ class Model:
     def remove_object(self, index: int) -> None:
         """Remove an object by its index.
 
+        .. warning::
+           Object handles are positional.  Removing an object invalidates
+           the handles of every object that followed it; using such a
+           handle raises ``IndexError``.
+
         Raises ``IndexError`` if the index is out of range."""
         ...
 
@@ -476,6 +487,7 @@ def load(path: str) -> Model:
 
     Raises:
         FileNotFoundError: The file does not exist.
-        IOError: The file is not a valid IMOD model.
+        ValueError: The file is not a valid IMOD model.
+        OSError: Another I/O error occurred while reading.
     """
     ...

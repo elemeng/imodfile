@@ -69,25 +69,32 @@ fi
 # ── Python tests ─────────────────────────────────────────────────────────
 
 if $DO_PYTHON; then
-    info "Python wheel build"
-    maturin build --features python 2>&1 | tail -1 || fail "maturin build failed"
+    info "Python environment"
+    uv sync --locked 2>&1 | tail -1 || fail "uv sync failed"
+    pass "uv environment synced"
 
-    WHEEL=$(ls target/wheels/imodfile-*-cp38-abi3-*.whl 2>/dev/null | head -1)
+    info "Lint / format / type check"
+    uv run ruff check . 2>&1 | tail -1 || fail "ruff check failed"
+    uv run ruff format --check . 2>&1 | tail -1 || fail "ruff format failed"
+    uv run ty check 2>&1 | tail -1 || fail "ty check failed"
+    pass "ruff + ty clean"
+
+    info "Python wheel build"
+    uv run maturin build --release --locked --features python 2>&1 | tail -1 \
+        || fail "maturin build failed"
+
+    WHEEL=$(ls -t target/wheels/imodfile-*-abi3-*.whl 2>/dev/null | head -1)
     if [[ -z "$WHEEL" ]]; then
         fail "wheel not found in target/wheels/"
     fi
     pass "wheel built: $(basename "$WHEEL")"
 
-    pip install --force-reinstall --no-deps "$WHEEL" 2>&1 | tail -1 \
-        || fail "pip install failed"
+    uv pip install --force-reinstall --no-deps "$WHEEL" 2>&1 | tail -1 \
+        || fail "wheel install failed"
     pass "wheel installed"
 
     info "Python tests"
-    # Use PYTHONPATH from env if set, otherwise discover via Python itself
-    if [ -z "${PYTHONPATH:-}" ]; then
-        export PYTHONPATH=$(python3 -c "import site; print(':'.join(site.getsitepackages()))" 2>/dev/null || true)
-    fi
-    python3 -m pytest tests/test_python.py -v 2>&1 | tail -1 || fail "pytest failed"
+    uv run --no-sync pytest tests/test_python.py -v 2>&1 | tail -1 || fail "pytest failed"
     pass "all Python tests pass"
 fi
 

@@ -1,17 +1,65 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.14,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "imodfile"
-version = "0.2.2"
-description = "A pure-Rust IMOD model file decoder/encoder — binary & ASCII, with Python bindings"
+dynamic = ["version"]
+description = "Read, write, and inspect IMOD model files — binary & ASCII, with Python bindings"
 readme = "README.md"
-license = { text = "MIT" }
-repository = "https://github.com/elemeng/imodfile"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.8"
+authors = [{ name = "imodfile contributors" }]
+keywords = ["imod", "cryo-em", "electron-microscopy", "tomography", "model", "3d"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Typing :: Typed",
+]
+dependencies = ["numpy>=1.20"]
+
+[dependency-groups]
+dev = [
+    "maturin>=1.14,<2.0",
+    "pytest>=8",
+    "ruff>=0.17",
+    "ty>=1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/elemeng/imodfile"
+Repository = "https://github.com/elemeng/imodfile"
+Documentation = "https://docs.rs/imodfile"
+Issues = "https://github.com/elemeng/imodfile/issues"
+Changelog = "https://github.com/elemeng/imodfile/releases"
 
 [tool.maturin]
 features = ["python"]
 module-name = "imodfile"
-compatibility = "linux"
+
+[tool.ruff]
+target-version = "py38"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM"]
+
+[tool.ty.src]
+include = ["tests"]
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true

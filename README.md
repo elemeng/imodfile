@@ -5,10 +5,11 @@ Read and write `.mod` files used by the [IMOD](https://bio3d.colorado.edu/imod/)
 electron microscopy toolkit, in both binary and ASCII formats.
 
 <p>
+  <a href="https://pypi.org/project/imodfile/"><img src="https://img.shields.io/pypi/v/imodfile.svg" alt="PyPI"></a>
   <a href="https://crates.io/crates/imodfile"><img src="https://img.shields.io/crates/v/imodfile.svg" alt="Crates.io"></a>
   <a href="https://docs.rs/imodfile"><img src="https://img.shields.io/docsrs/imodfile" alt="Documentation"></a>
-  <a href="https://github.com/elemeng/imodfile/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT licensed"></a>
-  <a href="https://github.com/elemeng/imodfile/actions"><img src="https://img.shields.io/github/actions/workflow/status/elemeng/imodfile/ci.yml?branch=main" alt="CI"></a>
+  <a href="https://github.com/elemeng/imodfile/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT licensed"></a>
+  <a href="https://github.com/elemeng/imodfile/actions"><img src="https://img.shields.io/github/actions/workflow/status/elemeng/imodfile/ci.yml?branch=master" alt="CI"></a>
 </p>
 
 ---
@@ -24,11 +25,17 @@ cargo add imodfile
 ### Python package
 
 ```bash
-pip install git+https://github.com/elemeng/imodfile.git
+pip install imodfile
+```
 
-# Or build from source:
+Wheels are abi3 and work on Python 3.8+ (Linux, macOS, Windows). NumPy is
+installed automatically.
+
+To build from source:
+
+```bash
 pip install maturin
-maturin build --features python
+maturin build --release --features python
 pip install target/wheels/imodfile-*.whl
 ```
 
@@ -70,7 +77,7 @@ print(model.name, model.image_size)
 
 for obj in model.objects:
     for cont in obj.contours:
-        pts = cont.points                 # (N, 3) float32 array
+        pts = cont.points  # (N, 3) float32 array
         xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
 
 # Create new objects and contours
@@ -79,26 +86,40 @@ obj.name = "mitochondria"
 obj.color = (1.0, 0.0, 0.0)
 
 cont = obj.add_contour()
-cont.points = np.array([[0,0,0],[1,0,0],[0,1,0]], dtype=np.float32)
+cont.points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
 
 model.save("output.mod")
-model.save("output.txt")          # ASCII format
-model.save_points("points.txt")   # point dump
+model.save("output.txt")  # ASCII format
+model.save_points("points.txt")  # point dump
 ```
 
-## Testing
+## Development
+
+The Python side uses [uv](https://docs.astral.sh/uv/) (environment + lockfile),
+[ruff](https://docs.astral.sh/ruff/) (lint + format), and
+[ty](https://docs.astral.sh/ty/) (type checking).
 
 ```bash
-# Full test suite (Rust + Python)
+# Create .venv, build the extension, and install the dev tools
+uv sync
+
+# Lint, format, and type-check
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
+
+# Python tests (against the extension in .venv)
+uv run pytest tests/test_python.py -v
+```
+
+Rust tests and the full suite:
+
+```bash
+# Everything (Rust + Python)
 bash tests/test.sh
 
-# Rust tests only
+# Rust only
 cargo test
-
-# Python tests only (requires built wheel)
-python -m pytest tests/test_python.py -v
-
-# Property-based tests (randomized model generation)
 cargo test --test proptests
 
 # Fuzz the binary parser (runs indefinitely)
@@ -113,11 +134,12 @@ The test suite covers:
 | Property-based | 2 tests — randomized model generation verifies write→read consistency and field invariants |
 | Doc-tests | 9 tests — API documentation examples that compile and run |
 | Raw byte verification | Binary writer magic, tags, field layout, IEOF marker |
-| Python bindings | 15 tests — load, read, create, modify, save, error handling, round-trip |
+| Python bindings | 20 tests — load, read, create, modify, save, error handling, round-trip |
 | Fuzz testing | `cargo-fuzz` target for the binary parser (crash-resistant input handling) |
 
-The CI pipeline (GitHub Actions) runs all Rust tests, clippy (zero-warnings enforced), Python
-bindings build + pytest, and documentation build on every push and pull request.
+CI (GitHub Actions) runs the Rust tests, clippy, docs, ruff, ty, and pytest on every
+push and pull request. Pushing a `v*` tag triggers the release workflow, which builds
+the sdist and wheels for Linux/macOS/Windows and publishes them to PyPI.
 
 ## Data model
 
@@ -266,4 +288,4 @@ round-trip correctness across randomly generated models.
 
 ## License
 
-MIT — see [LICENSE](https://github.com/elemeng/imodfile/blob/main/LICENSE) for the full text.
+MIT — see [LICENSE](https://github.com/elemeng/imodfile/blob/master/LICENSE) for the full text.
