@@ -166,6 +166,7 @@ jobs:
             found && /^## / { exit }
             found
           ' CHANGELOG.md > release-notes.md
+          sed -i '/./,$!d' release-notes.md
           if [ ! -s release-notes.md ]; then
             echo "Release ${GITHUB_REF_NAME}" > release-notes.md
           fi
