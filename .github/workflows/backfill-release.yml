@@ -1,0 +1,45 @@
+name: Backfill release assets
+
+# One-off workflow: attach the already-built v0.2.4 distributions to a
+# GitHub release. Removed after use.
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  backfill:
+    if: contains(github.event.head_commit.message, '[backfill-v0.2.4]')
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download v0.2.4 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 46890590546
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist
+          merge-multiple: true
+
+      - name: Extract release notes
+        run: |
+          awk -v ver="0.2.4" '
+            index($0, "## " ver) == 1 || index($0, "## [" ver "]") == 1 { found=1; next }
+            found && /^## / { exit }
+            found
+          ' CHANGELOG.md > release-notes.md
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.2.4
+          body_path: release-notes.md
+          files: dist/*
+          draft: false
+          prerelease: false
