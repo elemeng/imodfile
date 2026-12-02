@@ -3,9 +3,15 @@ name: Release
 # Publish to PyPI on a version tag (e.g. `git tag v0.2.3 && git push --tags`).
 #
 # Uses PyPI Trusted Publishing (OIDC) — no API token secret is needed, but the
-# publisher must be configured once on PyPI:
+# publisher must be configured once on PyPI.
+#
+# For the FIRST release, register a pending publisher at:
+#   https://pypi.org/manage/account/publishing/
+# Afterwards, manage it at:
 #   https://pypi.org/manage/project/imodfile/settings/publishing/
-# with: repository elemeng/imodfile, workflow release.yml, environment `pypi`.
+# In both cases use:
+#   project: imodfile, owner: elemeng, repository: imodfile,
+#   workflow: release.yml, environment: pypi
 #
 # Also create the matching `pypi` environment under the repo's
 # Settings -> Environments. GitHub creates it automatically on the first run,
