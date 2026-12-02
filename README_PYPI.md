@@ -2,7 +2,7 @@
 
 **Read, write, and inspect IMOD model files (`.mod`) from Python.**
 
-[![PyPI](https://img.shields.io/pypi/v/imodfile.svg)](https://pypi.org/project/imodfile/)
+[![PyPI](https://img.shields.io/pypi/v/imodfile.svg?logo=pypi&label=PyPI)](https://pypi.org/project/imodfile/)
 [![CI](https://github.com/elemeng/imodfile/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/elemeng/imodfile/actions)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/elemeng/imodfile/blob/master/LICENSE)
 

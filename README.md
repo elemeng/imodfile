@@ -5,7 +5,7 @@ Read and write `.mod` files used by the [IMOD](https://bio3d.colorado.edu/imod/)
 electron microscopy toolkit, in both binary and ASCII formats.
 
 <p>
-  <a href="https://pypi.org/project/imodfile/"><img src="https://img.shields.io/pypi/v/imodfile.svg" alt="PyPI"></a>
+  <a href="https://pypi.org/project/imodfile/"><img src="https://img.shields.io/pypi/v/imodfile.svg?logo=pypi&label=PyPI" alt="PyPI"></a>
   <a href="https://crates.io/crates/imodfile"><img src="https://img.shields.io/crates/v/imodfile.svg" alt="Crates.io"></a>
   <a href="https://docs.rs/imodfile"><img src="https://img.shields.io/docsrs/imodfile" alt="Documentation"></a>
   <a href="https://github.com/elemeng/imodfile/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT licensed"></a>
