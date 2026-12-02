@@ -17,6 +17,10 @@ name: Release
 # Settings -> Environments. GitHub creates it automatically on the first run,
 # but the VS Code GitHub Actions extension flags the name as invalid until the
 # environment exists.
+#
+# Before pushing a release tag, add its notes under `## <version>` in
+# CHANGELOG.md. The github-release job uses that section as the release body
+# and attaches the built wheels and sdist.
 
 on:
   push:

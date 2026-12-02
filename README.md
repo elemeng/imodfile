@@ -139,7 +139,9 @@ The test suite covers:
 
 CI (GitHub Actions) runs the Rust tests, clippy, docs, ruff, ty, and pytest on every
 push and pull request. Pushing a `v*` tag triggers the release workflow, which builds
-the sdist and wheels for Linux/macOS/Windows and publishes them to PyPI.
+the sdist and wheels for Linux/macOS/Windows, publishes them to PyPI, and attaches
+them to the GitHub release. Add the version's notes under its heading in
+`CHANGELOG.md` before tagging.
 
 ## Data model
 
