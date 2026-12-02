@@ -29,20 +29,8 @@ pip install imodfile
 ```
 
 Prebuilt abi3 wheels (Python 3.8+) are attached to every
-[GitHub release](https://github.com/elemeng/imodfile/releases) under **Assets**:
 
-| Platform | Wheel file |
-|----------|------------|
-| Linux x86_64 | `imodfile-<version>-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` |
-| Linux aarch64 | `imodfile-<version>-cp38-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl` |
-| macOS Intel | `imodfile-<version>-cp38-abi3-macosx_10_12_x86_64.whl` |
-| macOS Apple Silicon | `imodfile-<version>-cp38-abi3-macosx_11_0_arm64.whl` |
-| Windows x64 | `imodfile-<version>-cp38-abi3-win_amd64.whl` |
-| Other platforms | `imodfile-<version>.tar.gz` (build from source) |
-
-NumPy is installed automatically.
-
-To install a wheel downloaded from a release:
+Go to [GitHub release](https://github.com/elemeng/imodfile/releases)-**Assets,** download the correct wheel and install:
 
 ```bash
 pip install imodfile-<version>-cp38-abi3-<platform>.whl
@@ -145,14 +133,14 @@ cargo fuzz run fuzz_binary
 
 The test suite covers:
 
-| Suite | Tests |
-|-------|-------|
-| Rust integration | 13 tests — binary/ASCII round-trip, labels, point sizes, clip planes, views, edge cases, real-file round-trip |
-| Property-based | 2 tests — randomized model generation verifies write→read consistency and field invariants |
-| Doc-tests | 9 tests — API documentation examples that compile and run |
-| Raw byte verification | Binary writer magic, tags, field layout, IEOF marker |
-| Python bindings | 20 tests — load, read, create, modify, save, error handling, round-trip |
-| Fuzz testing | `cargo-fuzz` target for the binary parser (crash-resistant input handling) |
+| Suite                 | Tests                                                                                                          |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Rust integration      | 13 tests — binary/ASCII round-trip, labels, point sizes, clip planes, views, edge cases, real-file round-trip |
+| Property-based        | 2 tests — randomized model generation verifies write→read consistency and field invariants                   |
+| Doc-tests             | 9 tests — API documentation examples that compile and run                                                     |
+| Raw byte verification | Binary writer magic, tags, field layout, IEOF marker                                                           |
+| Python bindings       | 20 tests — load, read, create, modify, save, error handling, round-trip                                       |
+| Fuzz testing          | `cargo-fuzz` target for the binary parser (crash-resistant input handling)                                   |
 
 CI (GitHub Actions) runs the Rust tests, clippy, docs, ruff, ty, and pytest on every
 push and pull request. Pushing a `v*` tag triggers the release workflow, which builds
@@ -197,13 +185,13 @@ and `Ipoint` (3-D coordinate).** All types, flag constants, and reader/writer
 functions are re-exported at the crate root for convenience, and also available
 under their respective modules for qualified access.
 
-| Type | Description |
-|------|-------------|
-| [`Imod`] / `Model` | Top-level model — image dimensions, transforms, views, objects |
-| [`Iobj`] / `Object` | A named object with colour, material, contours, and meshes |
-| [`Icont`] / `Contour` | A contour — open or closed series of [`Ipoint`]s |
-| [`Imesh`] / `Mesh` | Triangle/quad mesh with vertex and index lists |
-| [`Ipoint`] | Single 3-D coordinate `{ x, y, z }` |
+| Type                      | Description                                                     |
+| ------------------------- | --------------------------------------------------------------- |
+| [`Imod`] / `Model`    | Top-level model — image dimensions, transforms, views, objects |
+| [`Iobj`] / `Object`   | A named object with colour, material, contours, and meshes      |
+| [`Icont`] / `Contour` | A contour — open or closed series of [`Ipoint`]s             |
+| [`Imesh`] / `Mesh`    | Triangle/quad mesh with vertex and index lists                  |
+| [`Ipoint`]              | Single 3-D coordinate `{ x, y, z }`                           |
 
 For secondary types (`Iview`, `IclipPlanes`, `Ilabel`, `Istore`, `ImeshParams`,
 `IrefImage`, `SlicerAngles`, flag constants, and the low-level
@@ -212,28 +200,28 @@ import from `imodfile::model` or `imodfile::binary` / `imodfile::ascii` as neede
 
 ## Rust API
 
-| Use case | API |
-|----------|-----|
-| Load a file | `Imod::load(path)` — auto-detects binary vs ASCII |
-| Save a file | `model.save(path)` — binary, or ASCII if path ends with `.txt` |
-| Iterate points | `model.points()` → `(obj, cont, pt, &Ipoint)` |
-| Format as text | `model.to_points()` → `String` |
-| Write to writer | `model.write_points(&mut writer)` |
-| Low-level read | `read_binary(&mut reader)` / `read_ascii(&mut reader)` |
-| Low-level write | `write_binary(&mut writer, &model)` / `write_ascii(...)` |
+| Use case        | API                                                                 |
+| --------------- | ------------------------------------------------------------------- |
+| Load a file     | `Imod::load(path)` — auto-detects binary vs ASCII                |
+| Save a file     | `model.save(path)` — binary, or ASCII if path ends with `.txt` |
+| Iterate points  | `model.points()` → `(obj, cont, pt, &Ipoint)`                  |
+| Format as text  | `model.to_points()` → `String`                                 |
+| Write to writer | `model.write_points(&mut writer)`                                 |
+| Low-level read  | `read_binary(&mut reader)` / `read_ascii(&mut reader)`          |
+| Low-level write | `write_binary(&mut writer, &model)` / `write_ascii(...)`        |
 
 ## Python API
 
-| Python | What it does |
-|--------|-------------|
-| `imodfile.load(path)` → `Model` | Load a file (auto-detect format) |
-| `model.save(path)` | Save (binary, or ASCII if `.txt`) |
-| `model.objects` → `list[Object]` | All objects |
-| `obj.contours` → `list[Contour]` | All contours in an object |
-| `cont.points` → `ndarray(N, 3)` | Point coordinates (read/write) |
-| `cont.surface`, `cont.time`, `cont.flags` | Contour metadata (read/write) |
-| `obj.add_contour()` → `Contour` | Create a new contour |
-| `model.add_object()` → `Object` | Create a new object |
+| Python                                          | What it does                        |
+| ----------------------------------------------- | ----------------------------------- |
+| `imodfile.load(path)` → `Model`            | Load a file (auto-detect format)    |
+| `model.save(path)`                            | Save (binary, or ASCII if `.txt`) |
+| `model.objects` → `list[Object]`           | All objects                         |
+| `obj.contours` → `list[Contour]`           | All contours in an object           |
+| `cont.points` → `ndarray(N, 3)`            | Point coordinates (read/write)      |
+| `cont.surface`, `cont.time`, `cont.flags` | Contour metadata (read/write)       |
+| `obj.add_contour()` → `Contour`            | Create a new contour                |
+| `model.add_object()` → `Object`            | Create a new object                 |
 
 The `.pyi` stub is bundled in the wheel for IDE autocomplete.
 
@@ -249,11 +237,11 @@ imodfile <input.mod> --points            # print points to stdout
 
 ## Format support
 
-| Format | Read | Write |
-|--------|:----:|:-----:|
-| Binary (big-endian) | ✓ | ✓ |
-| ASCII text | ✓ | ✓ |
-| Legacy V0.1 | ✓ | — |
+| Format              | Read | Write |
+| ------------------- | :--: | :---: |
+| Binary (big-endian) |  ✓  |  ✓  |
+| ASCII text          |  ✓  |  ✓  |
+| Legacy V0.1         |  ✓  |  —  |
 
 All chunk types are supported: objects, contours, meshes, materials, clip planes,
 labels, point sizes, views, slicer angles, reference transforms, meshing
@@ -296,14 +284,14 @@ round-trip correctness across randomly generated models.
 
 ## Modules
 
-| Crate module | Contents |
-|--------------|----------|
-| [`model`] | Data types — `Imod`, `Iobj`, `Icont`, `Imesh`, `Ipoint`, ... |
-| [`binary`] | Binary format reader and writer |
-| [`ascii`] | ASCII format reader and writer |
-| [`chunk_ids`] | 4-byte magic constants |
-| [`error`] | `ImodError` / `ImodResult` |
-| [`store`] | General-purpose storage helpers |
+| Crate module    | Contents                                                                |
+| --------------- | ----------------------------------------------------------------------- |
+| [`model`]     | Data types — `Imod`, `Iobj`, `Icont`, `Imesh`, `Ipoint`, ... |
+| [`binary`]    | Binary format reader and writer                                         |
+| [`ascii`]     | ASCII format reader and writer                                          |
+| [`chunk_ids`] | 4-byte magic constants                                                  |
+| [`error`]     | `ImodError` / `ImodResult`                                          |
+| [`store`]     | General-purpose storage helpers                                         |
 
 ## License
 
