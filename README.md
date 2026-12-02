@@ -28,8 +28,25 @@ cargo add imodfile
 pip install imodfile
 ```
 
-Wheels are abi3 and work on Python 3.8+ (Linux, macOS, Windows). NumPy is
-installed automatically.
+Prebuilt abi3 wheels (Python 3.8+) are attached to every
+[GitHub release](https://github.com/elemeng/imodfile/releases) under **Assets**:
+
+| Platform | Wheel file |
+|----------|------------|
+| Linux x86_64 | `imodfile-<version>-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` |
+| Linux aarch64 | `imodfile-<version>-cp38-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl` |
+| macOS Intel | `imodfile-<version>-cp38-abi3-macosx_10_12_x86_64.whl` |
+| macOS Apple Silicon | `imodfile-<version>-cp38-abi3-macosx_11_0_arm64.whl` |
+| Windows x64 | `imodfile-<version>-cp38-abi3-win_amd64.whl` |
+| Other platforms | `imodfile-<version>.tar.gz` (build from source) |
+
+NumPy is installed automatically.
+
+To install a wheel downloaded from a release:
+
+```bash
+pip install imodfile-<version>-cp38-abi3-<platform>.whl
+```
 
 To build from source:
 
