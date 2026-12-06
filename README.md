@@ -22,6 +22,8 @@ electron microscopy toolkit, in both binary and ASCII formats.
 cargo add imodfile
 ```
 
+Requires Rust 1.85 or newer (the crate uses the 2024 edition).
+
 ### Python package
 
 ```bash
@@ -128,8 +130,10 @@ bash tests/test.sh
 cargo test
 cargo test --test proptests
 
-# Fuzz the binary parser (runs indefinitely)
+# Fuzz the parsers and the write/read round-trip (each runs indefinitely)
 cargo fuzz run fuzz_binary
+cargo fuzz run fuzz_ascii
+cargo fuzz run fuzz_roundtrip
 ```
 
 The test suite covers:
@@ -141,7 +145,7 @@ The test suite covers:
 | Doc-tests             | 11 tests — API documentation examples that compile and run                                                     |
 | Raw byte verification | Binary writer magic, tags, field layout, IEOF marker                                                           |
 | Python bindings       | 22 tests — load, read, create, modify, save, error handling, round-trip, handle identity                      |
-| Fuzz testing          | `cargo-fuzz` target for the binary parser (crash-resistant input handling)                                   |
+| Fuzz testing          | 3 `cargo-fuzz` targets — binary reader, ASCII reader, and write/read round-trip                 |
 
 CI (GitHub Actions) runs the Rust tests, clippy, docs, ruff, ty, and pytest on every
 push and pull request. Pushing a `v*` tag triggers the release workflow, which builds
@@ -211,18 +215,38 @@ import from `imodfile::model` or `imodfile::binary` / `imodfile::ascii` as neede
 | Low-level read  | `read_binary(&mut reader)` / `read_ascii(&mut reader)`          |
 | Low-level write | `write_binary(&mut writer, &model)` / `write_ascii(...)`        |
 
+Reading returns `ImodError::Io` for I/O failures, `ImodError::InvalidMagic` for
+unrecognised data, and `ImodError::CorruptData` for truncated or malformed
+files — malformed input never panics.
+
 ## Python API
 
 | Python                                          | What it does                        |
 | ----------------------------------------------- | ----------------------------------- |
 | `imodfile.load(path)` → `Model`            | Load a file (auto-detect format)    |
-| `model.save(path)`                            | Save (binary, or ASCII if `.txt`) |
+| `imodfile.Model()`                            | Create an empty model               |
+| `model.name`, `image_size`, `pixel_size`   | Model metadata (read/write)         |
+| `model.save(path)`                            | Save (binary, or ASCII if `.txt`/`.ascii`) |
+| `model.save_points(path)`                     | Write every point as `x y z` text   |
 | `model.objects` → `list[Object]`           | All objects                         |
+| `model.add_object()` / `remove_object(i)`  | Create / remove an object           |
+| `model.points()` → `ndarray(N, 3)`         | Every point in the model            |
 | `obj.contours` → `list[Contour]`           | All contours in an object           |
+| `obj.meshes` → `list[Mesh]`                 | All meshes in an object             |
+| `obj.name`, `color`, `flags`             | Object metadata (read/write)        |
+| `obj.add_contour()` / `remove_contour(i)`  | Create / remove a contour           |
+| `obj.add_mesh()` → `Mesh`                   | Create a new mesh                   |
+| `obj.points()` → `ndarray(N, 3)`            | Every point in the object           |
 | `cont.points` → `ndarray(N, 3)`            | Point coordinates (read/write)      |
 | `cont.surface`, `cont.time`, `cont.flags` | Contour metadata (read/write)       |
-| `obj.add_contour()` → `Contour`            | Create a new contour                |
-| `model.add_object()` → `Object`            | Create a new object                 |
+| `mesh.vertices` → `ndarray(N, 3)`          | Vertex coordinates (read/write)     |
+| `mesh.indices` → `list[int]`                | Index list with sentinels (read/write) |
+
+Handles refer to a specific element: removing one object or contour leaves the
+other handles valid, and a handle whose own element was removed raises
+`IndexError`. Assigning `cont.points` replaces the points and drops any
+per-point sizes that no longer match. Errors surface as `FileNotFoundError`,
+`ValueError` (invalid model data), and `OSError`.
 
 The `.pyi` stub is bundled in the wheel for IDE autocomplete.
 
@@ -239,6 +263,9 @@ imodfile <input.mod> --points            # print points to stdout
 imodfile --help                          # usage
 ```
 
+Usage errors (no input, unknown flag) exit with status 2; an unreadable or
+invalid input exits with 1.
+
 ## Format support
 
 | Format              | Read | Write |
@@ -247,13 +274,20 @@ imodfile --help                          # usage
 | ASCII text          |  ✓  |  ✓  |
 | Legacy V0.1         |  ✓  |  —  |
 
-All chunk types are supported: objects, contours, meshes, materials, clip planes,
-labels, point sizes, views, slicer angles, reference transforms, meshing
+All binary chunk types are supported: objects, contours, meshes, materials, clip
+planes, labels, point sizes, views, slicer angles, reference transforms, meshing
 parameters, and general-purpose storage.
 
-The binary parser is fuzz-tested via `cargo-fuzz` for crash-resistant handling of
-arbitrary or corrupted input. Property-based tests with `proptest` verify write→read
-round-trip correctness across randomly generated models.
+The ASCII dialect carries model metadata, objects, contours, points (with
+optional per-point sizes), and meshes. It cannot represent stored views, slicer
+angles, labels, clipping planes, meshing parameters, general-purpose storage, or
+the object `extra` block, so converting to ASCII and back drops those fields —
+save as `.mod` to keep everything.
+
+The binary and ASCII parsers are fuzz-tested via `cargo-fuzz` for crash-resistant
+handling of arbitrary or corrupted input, and the writers are covered by a
+write→read round-trip target. Property-based tests with `proptest` verify
+write→read round-trip correctness across randomly generated models.
 
 ## Read/write flow
 

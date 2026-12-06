@@ -125,9 +125,10 @@ model.save_points("points.txt")  # x y z text dump
 | `indices` | Index list with sentinels (`-1` end, `-22` polygon end, …) |
 
 Point arrays returned by getters are copies. Assign a new `(N, 3)` float32
-array to update points. Object, contour, and mesh handles refer to a specific
-element: they keep working when other elements are removed, and raise
-`IndexError` once the element they refer to is gone.
+array to update points; assigning `cont.points` also drops per-point sizes that
+no longer match. Object, contour, and mesh handles refer to a specific element:
+they keep working when other elements are removed, and raise `IndexError` once
+the element they refer to is gone.
 
 ## Formats
 
@@ -137,14 +138,21 @@ element: they keep working when other elements are removed, and raise
 | ASCII text | ✓ | ✓ |
 | Legacy V0.1 | ✓ | — |
 
-All common chunk types are supported: objects, contours, meshes, materials,
+All binary chunk types are supported: objects, contours, meshes, materials,
 clip planes, labels, point sizes, views, slicer angles, reference transforms,
 meshing parameters, and general-purpose storage.
+
+The ASCII dialect carries model metadata, objects, contours, points (with
+optional per-point sizes), and meshes. It cannot represent stored views, slicer
+angles, labels, clipping planes, meshing parameters, general-purpose storage, or
+the object `extra` block, so converting to ASCII and back drops those fields —
+save as `.mod` to keep everything.
 
 ## Errors
 
 - `FileNotFoundError` — the input path does not exist.
 - `ValueError` — the file is not valid IMOD data.
+- `IndexError` — a handle refers to an element that has been removed.
 - `OSError` — another I/O error occurred.
 
 ## Type hints
