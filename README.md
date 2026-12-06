@@ -28,12 +28,12 @@ cargo add imodfile
 pip install imodfile
 ```
 
-Prebuilt abi3 wheels (Python 3.8+) are attached to every
+Prebuilt abi3 wheels (Python 3.9+) are attached to every
 
 Go to [GitHub release](https://github.com/elemeng/imodfile/releases)-**Assets,** download the correct wheel and install:
 
 ```bash
-pip install imodfile-<version>-cp38-abi3-<platform>.whl
+pip install imodfile-<version>-cp39-abi3-<platform>.whl
 ```
 
 To build from source:

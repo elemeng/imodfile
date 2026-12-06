@@ -20,7 +20,7 @@ The package is a compiled extension with abi3 wheels — no compiler needed for
 pip install imodfile
 ```
 
-Requires Python 3.8+ on Linux, macOS, or Windows. NumPy is installed
+Requires Python 3.9+ on Linux, macOS, or Windows. NumPy is installed
 automatically.
 
 ## Quick start

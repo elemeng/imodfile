@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0 — 2026-12-06
+
+### Changed
+
+- Upgraded PyO3 to 0.30 and rust-numpy to 0.30.
+
+### Removed
+
+- Python 3.8 support. PyO3 0.30 and rust-numpy 0.30 both require Python 3.9
+  or newer, so wheels are now built against `abi3-py39` (`cp39-abi3`) and
+  `requires-python` is `>=3.9`.
+
+### Packages
+
+- abi3 wheels (Python 3.9+) for Linux x86_64/aarch64 (manylinux), macOS
+  x86_64/arm64, and Windows x64.
+- Source distribution.
+
 ## 0.2.4 — 2026-12-02
 
 PyPI documentation release. No code changes.

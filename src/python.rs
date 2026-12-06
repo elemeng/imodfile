@@ -56,7 +56,7 @@ fn points_to_numpy<'py>(py: Python<'py>, pts: &[Ipoint]) -> Bound<'py, numpy::Py
 /// print(model.name, model.image_size)
 /// model.save("output.mod")
 /// ```
-#[pyclass(name = "Model", skip_from_py_object)]
+#[pyclass(name = "Model")]
 #[derive(Clone)]
 pub struct PyModel {
     pub inner: Arc<Mutex<Imod>>,
@@ -193,7 +193,7 @@ impl PyModel {
 // ─── Object ──────────────────────────────────────────────────────────────────
 
 /// A model object with contours, meshes, colour, and material properties.
-#[pyclass(name = "Object", skip_from_py_object)]
+#[pyclass(name = "Object")]
 #[derive(Clone)]
 pub struct PyObject {
     model: Arc<Mutex<Imod>>,
@@ -351,7 +351,7 @@ impl PyObject {
 // ─── Contour ────────────────────────────────────────────────────────────────
 
 /// A contour — a series of 3-D points with optional surface/time metadata.
-#[pyclass(name = "Contour", skip_from_py_object)]
+#[pyclass(name = "Contour")]
 #[derive(Clone)]
 pub struct PyContour {
     model: Arc<Mutex<Imod>>,
@@ -456,7 +456,7 @@ impl PyContour {
 // ─── Mesh ────────────────────────────────────────────────────────────────────
 
 /// A mesh with vertices and an index list.
-#[pyclass(name = "Mesh", skip_from_py_object)]
+#[pyclass(name = "Mesh")]
 #[derive(Clone)]
 pub struct PyMesh {
     model: Arc<Mutex<Imod>>,
