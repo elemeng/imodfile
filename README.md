@@ -29,8 +29,9 @@ pip install imodfile
 ```
 
 Prebuilt abi3 wheels (Python 3.9+) are attached to every
-
-Go to [GitHub release](https://github.com/elemeng/imodfile/releases)-**Assets,** download the correct wheel and install:
+[GitHub release](https://github.com/elemeng/imodfile/releases). Open the
+release's **Assets** section, download the wheel for your platform, and
+install it:
 
 ```bash
 pip install imodfile-<version>-cp39-abi3-<platform>.whl
@@ -135,11 +136,11 @@ The test suite covers:
 
 | Suite                 | Tests                                                                                                          |
 | --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Rust integration      | 13 tests — binary/ASCII round-trip, labels, point sizes, clip planes, views, edge cases, real-file round-trip |
-| Property-based        | 2 tests — randomized model generation verifies write→read consistency and field invariants                   |
-| Doc-tests             | 9 tests — API documentation examples that compile and run                                                     |
+| Rust integration      | 20 tests — binary/ASCII round-trip, labels, point sizes, clip planes, views, edge cases, real-file round-trip, corrupt-input rejection |
+| Property-based        | 3 tests — randomized models verify write→read fidelity, byte-stable re-encoding, and stale-count invariance      |
+| Doc-tests             | 11 tests — API documentation examples that compile and run                                                     |
 | Raw byte verification | Binary writer magic, tags, field layout, IEOF marker                                                           |
-| Python bindings       | 20 tests — load, read, create, modify, save, error handling, round-trip                                       |
+| Python bindings       | 22 tests — load, read, create, modify, save, error handling, round-trip, handle identity                      |
 | Fuzz testing          | `cargo-fuzz` target for the binary parser (crash-resistant input handling)                                   |
 
 CI (GitHub Actions) runs the Rust tests, clippy, docs, ruff, ty, and pytest on every
@@ -203,7 +204,7 @@ import from `imodfile::model` or `imodfile::binary` / `imodfile::ascii` as neede
 | Use case        | API                                                                 |
 | --------------- | ------------------------------------------------------------------- |
 | Load a file     | `Imod::load(path)` — auto-detects binary vs ASCII                |
-| Save a file     | `model.save(path)` — binary, or ASCII if path ends with `.txt` |
+| Save a file     | `model.save(path)` — binary, or ASCII if path ends with `.txt`/`.ascii` |
 | Iterate points  | `model.points()` → `(obj, cont, pt, &Ipoint)`                  |
 | Format as text  | `model.to_points()` → `String`                                 |
 | Write to writer | `model.write_points(&mut writer)`                                 |
@@ -232,7 +233,10 @@ imodfile <input.mod>                     # dump model info
 imodfile <input.mod> <output.mod>        # copy / convert
 imodfile <input.mod> output.txt          # convert to ASCII
 imodfile <input.mod> output.txt --points # extract point coordinates
+imodfile <input.mod> --ascii             # write ASCII to stdout
+imodfile <input.mod> --ascii-in          # read the input as ASCII
 imodfile <input.mod> --points            # print points to stdout
+imodfile --help                          # usage
 ```
 
 ## Format support

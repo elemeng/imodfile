@@ -125,8 +125,9 @@ model.save_points("points.txt")  # x y z text dump
 | `indices` | Index list with sentinels (`-1` end, `-22` polygon end, …) |
 
 Point arrays returned by getters are copies. Assign a new `(N, 3)` float32
-array to update points. Object and contour handles are positional: after
-removing an item, handles that referred to later items raise `IndexError`.
+array to update points. Object, contour, and mesh handles refer to a specific
+element: they keep working when other elements are removed, and raise
+`IndexError` once the element they refer to is gone.
 
 ## Formats
 
