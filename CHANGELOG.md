@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+Python bindings now offer create, read, update, and delete at every level:
+
+- `Object.remove_mesh(index)` completes mesh CRUD, and `add_mesh` /
+  `remove_mesh` keep the header's real-mesh count in step, ignoring thickness
+  meshes.
+- Contour points can be edited individually: `point(i)`, `set_point(i, xyz)`,
+  `add_point(xyz)`, `insert_point(i, xyz)`, `remove_point(i)`,
+  `clear_points()`, and `len(contour)`. Negative indices count from the end.
+- `Contour.sizes` exposes the per-point sizes. Individual point edits keep the
+  list in step — inserted points get the default size `-1.0` — and assigning a
+  list of the wrong length raises `ValueError`.
+- Mesh vertices can be edited individually: `vertex(i)`, `set_vertex(i, xyz)`,
+  `add_vertex(xyz)`, `insert_vertex(i, xyz)`, `remove_vertex(i)`,
+  `clear_vertices()`, and `len(mesh)`. Inserting or removing a vertex shifts
+  the index entries so they keep addressing the same vertices.
+- `Object.contour_points()` returns one array per contour, so a point's contour
+  is no longer lost in the concatenated `points()` arrays.
+- `label` and `store` are exposed on every level that carries them — model,
+  objects, contours, and meshes — through the new `Label`, `LabelItem`,
+  `Store`, and `StoreItem` classes.
+
+### Changed
+
+- Assigning `contour.points` keeps the per-point sizes when the new array has
+  the same length; it still drops them when the length changes.
+- `Model.points()` and `Object.points()` document that they return a
+  concatenated copy with no contour provenance.
+
 ## 0.3.0 — 2026-12-06
 
 ### Fixed

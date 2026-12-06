@@ -230,23 +230,48 @@ files — malformed input never panics.
 | `model.save_points(path)`                     | Write every point as `x y z` text   |
 | `model.objects` → `list[Object]`           | All objects                         |
 | `model.add_object()` / `remove_object(i)`  | Create / remove an object           |
-| `model.points()` → `ndarray(N, 3)`         | Every point in the model            |
+| `model.points()` → `ndarray(N, 3)`         | Every point in the model (concatenated copy) |
+| `model.store`                                 | General-purpose storage (read/write) |
 | `obj.contours` → `list[Contour]`           | All contours in an object           |
 | `obj.meshes` → `list[Mesh]`                 | All meshes in an object             |
 | `obj.name`, `color`, `flags`             | Object metadata (read/write)        |
 | `obj.add_contour()` / `remove_contour(i)`  | Create / remove a contour           |
-| `obj.add_mesh()` → `Mesh`                   | Create a new mesh                   |
-| `obj.points()` → `ndarray(N, 3)`            | Every point in the object           |
+| `obj.add_mesh()` / `remove_mesh(i)`        | Create / remove a mesh              |
+| `obj.points()` → `ndarray(N, 3)`            | Every point in the object (concatenated copy) |
+| `obj.contour_points()` → `list[ndarray]`    | One array per contour               |
+| `obj.label`, `obj.store`                     | Label list and storage (read/write) |
 | `cont.points` → `ndarray(N, 3)`            | Point coordinates (read/write)      |
+| `cont.point(i)` / `cont.set_point(i, xyz)` | Read / move one point               |
+| `cont.add_point(xyz)` / `insert_point(i, xyz)` | Append / insert a point          |
+| `cont.remove_point(i)` / `clear_points()`   | Remove one point / all points       |
+| `cont.sizes`                                  | Per-point sizes, `list[float]` or `None` (read/write) |
 | `cont.surface`, `cont.time`, `cont.flags` | Contour metadata (read/write)       |
+| `cont.label`, `cont.store`                   | Label list and storage (read/write) |
+| `len(cont)`                                   | Number of points                    |
 | `mesh.vertices` → `ndarray(N, 3)`          | Vertex coordinates (read/write)     |
+| `mesh.vertex(i)` / `mesh.set_vertex(i, xyz)` | Read / move one vertex            |
+| `mesh.add_vertex(xyz)` / `insert_vertex(i, xyz)` | Append / insert a vertex      |
+| `mesh.remove_vertex(i)` / `clear_vertices()` | Remove one vertex / all vertices   |
 | `mesh.indices` → `list[int]`                | Index list with sentinels (read/write) |
+| `mesh.store`                                  | General-purpose storage (read/write) |
+| `len(mesh)`                                   | Number of vertices                  |
+| `Label`, `LabelItem`                          | Label lists and their entries       |
+| `Store`, `StoreItem`                          | General-purpose storage records     |
 
 Handles refer to a specific element: removing one object or contour leaves the
 other handles valid, and a handle whose own element was removed raises
-`IndexError`. Assigning `cont.points` replaces the points and drops any
-per-point sizes that no longer match. Errors surface as `FileNotFoundError`,
-`ValueError` (invalid model data), and `OSError`.
+`IndexError`. Arrays handed out by getters are copies — assign a new `(N, 3)`
+float32 array to update points. Assigning `cont.points` keeps the per-point
+sizes when the new array has the same length and drops them otherwise; the
+per-point edits (`add_point`, `insert_point`, `remove_point`, …) keep sizes in
+step and give inserted points the default size `-1.0`. `model.points()` and
+`obj.points()` concatenate every contour without recording which contour a row
+came from, so use `obj.contour_points()` or `cont.points` when that matters.
+Inserting or removing a mesh vertex shifts the index entries so they keep
+addressing the same vertices. `label` and `store` getters return copies — assign
+the value back to persist changes. Errors surface as `FileNotFoundError`,
+`ValueError` (invalid model data), `IndexError` (stale handle or out-of-range
+index), and `OSError`.
 
 The `.pyi` stub is bundled in the wheel for IDE autocomplete.
 

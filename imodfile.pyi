@@ -44,6 +44,10 @@ __all__ = [
     "Object",
     "Contour",
     "Mesh",
+    "Label",
+    "LabelItem",
+    "Store",
+    "StoreItem",
     "load",
     "__version__",
 ]
@@ -80,9 +84,10 @@ class Contour:
     def points(self) -> _PointsArray:
         """(N, 3) float32 array of point coordinates.
 
-        Setting this replaces all points in the contour and drops any
-        per-point size information, which no longer matches the new points.
-        The array must have shape ``(N, 3)`` and dtype ``float32``.
+        The array is a copy; assigning to this property replaces every point.
+        Per-point sizes are kept when the new array has the same length and
+        dropped otherwise.  The array must have shape ``(N, 3)`` and dtype
+        ``float32``.
 
         Example::
 
@@ -95,6 +100,61 @@ class Contour:
 
     @points.setter
     def points(self, arr: _PointsArray) -> None: ...
+    def point(self, index: int) -> _Float3:
+        """Coordinates of one point as ``(x, y, z)``.
+
+        Negative indices count from the end.  Raises ``IndexError`` when the
+        index is out of range."""
+        ...
+
+    def set_point(self, index: int, xyz: _Float3) -> None:
+        """Move one point, leaving its per-point size untouched."""
+        ...
+
+    def add_point(self, xyz: _Float3) -> None:
+        """Append a point, giving it the default size ``-1.0``."""
+        ...
+
+    def insert_point(self, index: int, xyz: _Float3) -> None:
+        """Insert a point before ``index``; ``index`` may equal the point count."""
+        ...
+
+    def remove_point(self, index: int) -> _Float3:
+        """Remove a point and return its coordinates."""
+        ...
+
+    def clear_points(self) -> None:
+        """Drop every point along with any per-point sizes."""
+        ...
+
+    @property
+    def sizes(self) -> list[float] | None:
+        """Per-point sizes for variable-width display, or ``None``.
+
+        A list must hold one value per point; ``-1.0`` means "default width".
+        Assigning a list of the wrong length raises ``ValueError``."""
+        ...
+
+    @sizes.setter
+    def sizes(self, val: list[float] | None) -> None: ...
+    @property
+    def label(self) -> Label | None:
+        """Label list attached to this contour, or ``None``.
+
+        The returned ``Label`` is a copy; assign it back to persist changes."""
+        ...
+
+    @label.setter
+    def label(self, val: Label | None) -> None: ...
+    @property
+    def store(self) -> Store:
+        """General-purpose storage attached to this contour.
+
+        The returned ``Store`` is a copy; assign it back to persist changes."""
+        ...
+
+    @store.setter
+    def store(self, val: Store) -> None: ...
     @property
     def psize(self) -> int:
         """Number of points (read-only, derived from ``.points``)."""
@@ -131,6 +191,10 @@ class Contour:
 
     @flags.setter
     def flags(self, val: int) -> None: ...
+    def __len__(self) -> int:
+        """Number of points."""
+        ...
+
     def __repr__(self) -> str:
         """e.g. ``Contour(points=42, surface=0)``"""
         ...
@@ -165,6 +229,37 @@ class Mesh:
 
     @vertices.setter
     def vertices(self, arr: _PointsArray) -> None: ...
+    def vertex(self, index: int) -> _Float3:
+        """Coordinates of one vertex as ``(x, y, z)``.
+
+        Negative indices count from the end.  Raises ``IndexError`` when the
+        index is out of range."""
+        ...
+
+    def set_vertex(self, index: int, xyz: _Float3) -> None:
+        """Move one vertex, leaving the index list untouched."""
+        ...
+
+    def add_vertex(self, xyz: _Float3) -> None:
+        """Append a vertex; existing index entries keep their meaning."""
+        ...
+
+    def insert_vertex(self, index: int, xyz: _Float3) -> None:
+        """Insert a vertex before ``index``, shifting the index entries that
+        address the vertices at or after it."""
+        ...
+
+    def remove_vertex(self, index: int) -> _Float3:
+        """Remove a vertex and return its coordinates.
+
+        Index entries addressing the removed vertex are dropped and the rest
+        are shifted down, so the list keeps addressing the same vertices."""
+        ...
+
+    def clear_vertices(self) -> None:
+        """Drop every vertex and the whole index list."""
+        ...
+
     @property
     def indices(self) -> list[int]:
         """Index list into the vertex array.
@@ -180,6 +275,19 @@ class Mesh:
 
     @indices.setter
     def indices(self, val: list[int]) -> None: ...
+    @property
+    def store(self) -> Store:
+        """General-purpose storage attached to this mesh.
+
+        The returned ``Store`` is a copy; assign it back to persist changes."""
+        ...
+
+    @store.setter
+    def store(self, val: Store) -> None: ...
+    def __len__(self) -> int:
+        """Number of vertices."""
+        ...
+
     def __repr__(self) -> str:
         """e.g. ``Mesh(vertices=128, indices=384)``"""
         ...
@@ -253,7 +361,7 @@ class Object:
     def meshes(self) -> list[Mesh]:
         """List of meshes belonging to this object.
 
-        Use ``.add_mesh()`` to create new meshes."""
+        Use ``.add_mesh()`` and ``.remove_mesh()`` to modify."""
         ...
 
     def add_contour(self) -> Contour:
@@ -282,14 +390,48 @@ class Object:
         """Add a new empty mesh and return it."""
         ...
 
+    def remove_mesh(self, index: int) -> None:
+        """Remove a mesh by its index.
+
+        .. warning::
+           Mesh handles identify a specific mesh.  They stay valid when
+           *other* meshes are removed, and raise ``IndexError`` once the mesh
+           they refer to is gone.
+
+        Raises ``IndexError`` if the index is out of range."""
+        ...
+
     def points(self) -> _PointsArray:
         """All contour points in this object, concatenated into a single
         (N, 3) float32 array.
 
-        The returned array is a copy, so mutating it does not update
-        the model."""
+        The returned array is a copy, so mutating it does not update the
+        model, and the rows carry no contour provenance — use
+        ``contour_points()`` when the contour a point belongs to matters."""
         ...
 
+    def contour_points(self) -> list[_PointsArray]:
+        """The points of each contour as its own (N, 3) float32 array."""
+        ...
+
+    @property
+    def label(self) -> Label | None:
+        """Label list attached to this object, or ``None``.
+
+        The returned ``Label`` is a copy; assign it back to persist changes."""
+        ...
+
+    @label.setter
+    def label(self, val: Label | None) -> None: ...
+    @property
+    def store(self) -> Store:
+        """General-purpose storage attached to this object.
+
+        The returned ``Store`` is a copy; assign it back to persist changes."""
+        ...
+
+    @store.setter
+    def store(self, val: Store) -> None: ...
     def __len__(self) -> int:
         """Number of contours (same as ``len(obj.contours)``)."""
         ...
@@ -457,15 +599,174 @@ class Model:
 
             all_pts = model.points()      # shape (N, 3)
             xs, ys, zs = all_pts.T
-        """
+
+        The array is a copy and the rows carry no contour provenance."""
         ...
 
+    @property
+    def store(self) -> Store:
+        """General-purpose storage attached to the model.
+
+        The returned ``Store`` is a copy; assign it back to persist changes."""
+        ...
+
+    @store.setter
+    def store(self, val: Store) -> None: ...
     def __len__(self) -> int:
         """Number of objects (same as ``len(model.objects)``)."""
         ...
 
     def __repr__(self) -> str:
         """e.g. ``Model(name='IMOD-NewModel', objects=3)``"""
+        ...
+
+# ═════════════════════════════════════════════════════════════════════════════
+#  Labels and general-purpose storage
+# ═════════════════════════════════════════════════════════════════════════════
+
+class LabelItem:
+    """One entry of a label list: a name plus the index it refers to."""
+
+    def __init__(self, name: str, index: int) -> None: ...
+    @property
+    def name(self) -> str:
+        """Display name for this label item."""
+        ...
+
+    @name.setter
+    def name(self, val: str) -> None: ...
+    @property
+    def index(self) -> int:
+        """Index this label refers to (e.g. a point index within a contour)."""
+        ...
+
+    @index.setter
+    def index(self, val: int) -> None: ...
+    def __repr__(self) -> str:
+        """e.g. ``LabelItem(name='p0', index=0)``"""
+        ...
+
+class Label:
+    """A label list attached to an object or a contour."""
+
+    def __init__(
+        self, name: str | None = None, items: list[LabelItem] | None = None
+    ) -> None: ...
+    @property
+    def name(self) -> str | None:
+        """Optional group name for this label set."""
+        ...
+
+    @name.setter
+    def name(self, val: str | None) -> None: ...
+    @property
+    def items(self) -> list[LabelItem]:
+        """The individual label entries."""
+        ...
+
+    @items.setter
+    def items(self, val: list[LabelItem]) -> None: ...
+    def add_item(self, name: str, index: int) -> None:
+        """Append a label item."""
+        ...
+
+    def remove_item(self, index: int) -> LabelItem:
+        """Remove a label item and return it."""
+        ...
+
+    def __len__(self) -> int:
+        """Number of items."""
+        ...
+
+    def __repr__(self) -> str:
+        """e.g. ``Label(name='group', items=2)``"""
+        ...
+
+class StoreItem:
+    """One record of the IMOD general-purpose storage.
+
+    The value is a union of an int and a float over the same four bytes;
+    assigning either view keeps the other in step."""
+
+    def __init__(self, kind: int, flags: int, index: int, value: float) -> None:
+        """Build a record whose value is a float."""
+        ...
+
+    @staticmethod
+    def int(kind: int, flags: int, index: int, value: int) -> StoreItem:
+        """Build a record whose value is an int."""
+        ...
+
+    @property
+    def kind(self) -> int:
+        """Type of information (IMOD store types)."""
+        ...
+
+    @kind.setter
+    def kind(self, val: int) -> None: ...
+    @property
+    def flags(self) -> int:
+        """Flags describing how ``index`` and the value are encoded."""
+        ...
+
+    @flags.setter
+    def flags(self, val: int) -> None: ...
+    @property
+    def index(self) -> int:
+        """Point, contour, or surface index the record applies to."""
+        ...
+
+    @index.setter
+    def index(self, val: int) -> None: ...
+    @property
+    def value(self) -> float:
+        """The value read as a float."""
+        ...
+
+    @value.setter
+    def value(self, val: float) -> None: ...
+    @property
+    def value_int(self) -> int:
+        """The value read as an int."""
+        ...
+
+    @value_int.setter
+    def value_int(self, val: int) -> None: ...
+    def __repr__(self) -> str: ...
+
+class Store:
+    """General-purpose storage attached to a model, object, contour, or mesh."""
+
+    def __init__(self, items: list[StoreItem] | None = None) -> None: ...
+    @property
+    def items(self) -> list[StoreItem]:
+        """The storage records."""
+        ...
+
+    @items.setter
+    def items(self, val: list[StoreItem]) -> None: ...
+    def add_float(self, index: int, value: float) -> None:
+        """Append a general float value at ``index``."""
+        ...
+
+    def add_int(self, index: int, value: int) -> None:
+        """Append a general int value at ``index``."""
+        ...
+
+    def remove_item(self, index: int) -> StoreItem:
+        """Remove a record and return it."""
+        ...
+
+    def clear(self) -> None:
+        """Drop every record."""
+        ...
+
+    def __len__(self) -> int:
+        """Number of records."""
+        ...
+
+    def __repr__(self) -> str:
+        """e.g. ``Store(items=2)``"""
         ...
 
 # ═════════════════════════════════════════════════════════════════════════════

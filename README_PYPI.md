@@ -91,7 +91,8 @@ model.save_points("points.txt")  # x y z text dump
 | `objects` → `list[Object]` | All objects |
 | `add_object()` → `Object` | Create a new empty object |
 | `remove_object(index)` | Remove an object |
-| `points()` → `ndarray (N, 3)` | All contour points as float32 |
+| `points()` → `ndarray (N, 3)` | All contour points as float32 (concatenated copy) |
+| `store` | General-purpose storage (read/write) |
 | `save(path)` | Write binary, or ASCII if the path ends in `.txt`/`.ascii` |
 | `save_points(path)` | Write all points as text |
 | `len(model)` | Number of objects |
@@ -106,7 +107,10 @@ model.save_points("points.txt")  # x y z text dump
 | `add_contour()` → `Contour` | Create a new empty contour |
 | `remove_contour(index)` | Remove a contour |
 | `add_mesh()` → `Mesh` | Create a new empty mesh |
-| `points()` → `ndarray (N, 3)` | All contour points in this object |
+| `remove_mesh(index)` | Remove a mesh |
+| `points()` → `ndarray (N, 3)` | All contour points in this object (concatenated copy) |
+| `contour_points()` → `list[ndarray]` | One `(N, 3)` array per contour |
+| `label`, `store` | Label list and general-purpose storage (read/write) |
 | `len(obj)` | Number of contours |
 
 ### `Contour`
@@ -114,21 +118,55 @@ model.save_points("points.txt")  # x y z text dump
 | API | Description |
 |-----|-------------|
 | `points` | `(N, 3)` float32 array (read/write) |
+| `point(index)` → `(x, y, z)` | Coordinates of one point; negative indices count from the end |
+| `set_point(index, (x, y, z))` | Move one point, leaving its size untouched |
+| `add_point((x, y, z))` | Append a point |
+| `insert_point(index, (x, y, z))` | Insert a point; `index` may equal the point count |
+| `remove_point(index)` → `(x, y, z)` | Remove a point and return it |
+| `clear_points()` | Drop every point |
+| `sizes` | Per-point sizes, `list[float]` or `None` (read/write) |
 | `psize` | Number of points (read-only) |
 | `surface`, `time`, `flags` | Contour metadata (read/write) |
+| `label`, `store` | Label list and general-purpose storage (read/write) |
+| `len(cont)` | Number of points |
 
 ### `Mesh`
 
 | API | Description |
 |-----|-------------|
 | `vertices` | `(N, 3)` float32 array (read/write) |
+| `vertex(index)` → `(x, y, z)` | Coordinates of one vertex; negative indices count from the end |
+| `set_vertex(index, (x, y, z))` | Move one vertex |
+| `add_vertex((x, y, z))` | Append a vertex |
+| `insert_vertex(index, (x, y, z))` | Insert a vertex, shifting the index entries after it |
+| `remove_vertex(index)` → `(x, y, z)` | Remove a vertex, dropping its index entries and shifting the rest |
+| `clear_vertices()` | Drop every vertex and the whole index list |
 | `indices` | Index list with sentinels (`-1` end, `-22` polygon end, …) |
+| `store` | General-purpose storage (read/write) |
+| `len(mesh)` | Number of vertices |
+
+### `Label`, `LabelItem`, `Store`, `StoreItem`
+
+| API | Description |
+|-----|-------------|
+| `Label(name=None, items=None)` | Label list; `name` (read/write), `items` (read/write), `len()`, `add_item(name, index)`, `remove_item(index)` |
+| `LabelItem(name, index)` | One label entry; `name` and `index` (read/write) |
+| `Store(items=None)` | General storage; `items` (read/write), `len()`, `add_float(index, value)`, `add_int(index, value)`, `remove_item(index)`, `clear()` |
+| `StoreItem(kind, flags, index, value)` | Float-valued record; `StoreItem.int(...)` builds an int-valued one |
+| `StoreItem.value` / `.value_int` | The two views of the same four bytes; assigning either keeps the other in step |
 
 Point arrays returned by getters are copies. Assign a new `(N, 3)` float32
-array to update points; assigning `cont.points` also drops per-point sizes that
-no longer match. Object, contour, and mesh handles refer to a specific element:
-they keep working when other elements are removed, and raise `IndexError` once
-the element they refer to is gone.
+array to update points; assigning `cont.points` keeps the per-point sizes when
+the new array has the same length and drops them otherwise. `model.points()` and
+`obj.points()` concatenate every contour without recording which contour a row
+came from — use `obj.contour_points()` or `contour.points` when that matters.
+Individual point edits (`add_point`, `insert_point`, `remove_point`, …) keep the
+per-point sizes in step, giving inserted points the default size `-1.0`.
+
+Object, contour, and mesh handles refer to a specific element: they keep working
+when other elements are removed, and raise `IndexError` once the element they
+refer to is gone. `label` and `store` getters return copies — assign the value
+back to persist changes.
 
 ## Formats
 

@@ -339,3 +339,287 @@ def test_contour_handle_tracks_its_own_contour():
     obj.remove_contour(0)
 
     np.testing.assert_array_almost_equal(last.points, before)
+
+
+# ── point-level CRUD ─────────────────────────────────────────────────────
+
+
+def test_contour_len_and_point():
+    """len(contour) counts points and point() reads one, negatives included."""
+    model = _load_test_model()
+    cont = model.objects[0].contours[0]
+
+    assert len(cont) == 2
+    assert cont.point(0)[0] == pytest.approx(632.3413, abs=0.01)
+    assert cont.point(-1) == cont.point(1)
+
+    with pytest.raises(IndexError):
+        cont.point(2)
+    with pytest.raises(IndexError):
+        cont.point(-3)
+
+
+def test_contour_point_crud():
+    """Add, insert, update, remove, and clear individual points."""
+    model = _load_test_model()
+    cont = model.objects[0].add_contour()
+
+    cont.add_point((1.0, 2.0, 3.0))
+    cont.add_point((4.0, 5.0, 6.0))
+    assert len(cont) == 2
+    assert cont.psize == 2
+
+    cont.insert_point(0, (0.0, 0.0, 0.0))
+    assert cont.point(0) == (0.0, 0.0, 0.0)
+    assert len(cont) == 3
+
+    cont.set_point(-1, (7.0, 7.0, 7.0))
+    assert cont.point(2) == (7.0, 7.0, 7.0)
+
+    assert cont.remove_point(0) == (0.0, 0.0, 0.0)
+    assert len(cont) == 2
+    assert cont.psize == 2
+
+    cont.clear_points()
+    assert len(cont) == 0
+    assert cont.points.shape == (0, 3)
+    assert cont.psize == 0
+
+    with pytest.raises(IndexError):
+        cont.insert_point(1, (0.0, 0.0, 0.0))
+
+
+def test_points_are_copies():
+    """Arrays handed out by the getters are copies of the model."""
+    model = _load_test_model()
+    cont = model.objects[0].contours[0]
+    original = cont.point(0)
+
+    arr = cont.points
+    arr[0, 0] = -1.0
+
+    assert cont.point(0) == original
+
+
+def test_contour_sizes_follow_points():
+    """Per-point sizes stay in step with point insertions and removals."""
+    model = _load_test_model()
+    cont = model.objects[0].contours[0]
+    assert cont.sizes is None
+
+    cont.sizes = [1.5, 2.5]
+    assert cont.sizes == [1.5, 2.5]
+
+    cont.add_point((0.0, 0.0, 0.0))
+    assert cont.sizes == [1.5, 2.5, -1.0]
+
+    cont.insert_point(0, (1.0, 1.0, 1.0))
+    assert cont.sizes == [-1.0, 1.5, 2.5, -1.0]
+
+    cont.remove_point(0)
+    assert cont.sizes == [1.5, 2.5, -1.0]
+
+    cont.set_point(0, (9.0, 9.0, 9.0))
+    assert cont.sizes == [1.5, 2.5, -1.0]  # moving a point keeps its size
+
+    cont.clear_points()
+    assert cont.sizes is None
+
+
+def test_contour_sizes_length_is_validated():
+    """A size list must hold one value per point."""
+    model = _load_test_model()
+    cont = model.objects[0].contours[0]
+
+    with pytest.raises(ValueError):
+        cont.sizes = [1.0]
+
+    cont.sizes = None
+    assert cont.sizes is None
+
+
+def test_points_setter_keeps_matching_sizes():
+    """Replacing points keeps sizes only when the length still matches."""
+    model = _load_test_model()
+    cont = model.objects[0].contours[0]
+    cont.sizes = [1.0, 2.0]
+
+    cont.points = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.float32)
+    assert cont.sizes == [1.0, 2.0]
+
+    cont.points = np.array([[1, 2, 3]], dtype=np.float32)
+    assert cont.sizes is None
+
+
+def test_sizes_survive_save_and_reload(tmp_path):
+    """Per-point sizes round-trip through the binary format."""
+    model = _load_test_model()
+    cont = model.objects[0].contours[0]
+    cont.sizes = [3.0, 4.0]
+
+    path = str(tmp_path / "sizes.mod")
+    model.save(path)
+
+    reloaded = imodfile.load(path)
+    assert reloaded.objects[0].contours[0].sizes == [3.0, 4.0]
+
+
+def test_object_contour_points():
+    """contour_points() keeps the contour each point belongs to."""
+    model = _load_test_model()
+    obj = model.objects[0]
+
+    per_contour = obj.contour_points()
+    assert len(per_contour) == len(obj.contours)
+    for arr, cont in zip(per_contour, obj.contours):
+        np.testing.assert_array_almost_equal(arr, cont.points)
+
+    flat = obj.points()
+    assert flat.shape[0] == sum(arr.shape[0] for arr in per_contour)
+
+
+# ── mesh CRUD ────────────────────────────────────────────────────────────
+
+
+def test_remove_mesh():
+    """Meshes can be added and removed, and stale handles raise."""
+    model = _load_test_model()
+    obj = model.objects[0]
+    assert len(obj.meshes) == 0
+
+    first = obj.add_mesh()
+    second = obj.add_mesh()
+    first.vertices = np.array([[0, 0, 0]], dtype=np.float32)
+    second.vertices = np.array([[1, 1, 1]], dtype=np.float32)
+    assert len(obj.meshes) == 2
+
+    obj.remove_mesh(0)
+
+    assert len(obj.meshes) == 1
+    np.testing.assert_array_almost_equal(obj.meshes[0].vertices, [[1, 1, 1]])
+    with pytest.raises(IndexError):
+        _ = first.vertices
+
+    with pytest.raises(IndexError):
+        obj.remove_mesh(5)
+
+
+def test_mesh_vertex_crud():
+    """Vertices can be read, added, inserted, moved, and removed."""
+    model = _load_test_model()
+    mesh = model.objects[0].add_mesh()
+    mesh.vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+    mesh.indices = [0, 1, 2, -1]
+
+    assert len(mesh) == 3
+    assert mesh.vertex(1) == (1.0, 0.0, 0.0)
+
+    mesh.set_vertex(1, (2.0, 0.0, 0.0))
+    assert mesh.vertex(1) == (2.0, 0.0, 0.0)
+    assert mesh.indices == [0, 1, 2, -1]
+
+    mesh.add_vertex((5.0, 5.0, 5.0))
+    assert len(mesh) == 4
+    assert mesh.indices == [0, 1, 2, -1]
+
+    # Inserting shifts the index entries so they address the same vertices.
+    mesh.insert_vertex(0, (9.0, 9.0, 9.0))
+    assert mesh.indices == [1, 2, 3, -1]
+    assert mesh.vertex(1) == (0.0, 0.0, 0.0)
+
+    # Removing drops the entries of that vertex and shifts the rest down.
+    assert mesh.remove_vertex(0) == (9.0, 9.0, 9.0)
+    assert mesh.indices == [0, 1, 2, -1]
+    assert len(mesh) == 4
+
+    mesh.clear_vertices()
+    assert len(mesh) == 0
+    assert mesh.indices == []
+
+    with pytest.raises(IndexError):
+        mesh.vertex(0)
+
+
+# ── labels and stores ────────────────────────────────────────────────────
+
+
+def test_label_roundtrip(tmp_path):
+    """Object and contour labels round-trip through the binary format."""
+    model = _load_test_model()
+    obj = model.objects[0]
+    cont = obj.contours[0]
+
+    label = imodfile.Label("group", [imodfile.LabelItem("p0", 0)])
+    label.add_item("p1", 1)
+    assert len(label) == 2
+    assert label.name == "group"
+    cont.label = label
+    obj.label = imodfile.Label(None, [imodfile.LabelItem("o", 3)])
+
+    assert [item.name for item in cont.label.items] == ["p0", "p1"]
+    assert cont.label.items[1].index == 1
+
+    path = str(tmp_path / "labels.mod")
+    model.save(path)
+    reloaded = imodfile.load(path)
+
+    rcont = reloaded.objects[0].contours[0]
+    assert rcont.label.name == "group"
+    assert [(i.name, i.index) for i in rcont.label.items] == [("p0", 0), ("p1", 1)]
+    assert reloaded.objects[0].label.name is None
+    assert reloaded.objects[0].label.items[0].name == "o"
+
+    removed = label.remove_item(0)
+    assert removed.name == "p0"
+    assert len(label) == 1
+
+    cont.label = None
+    assert cont.label is None
+
+
+def test_store_roundtrip(tmp_path):
+    """General storage round-trips at every level."""
+    model = _load_test_model()
+    obj = model.objects[0]
+    cont = obj.contours[0]
+    mesh = obj.add_mesh()
+
+    model.store = imodfile.Store([imodfile.StoreItem(11, 0, 5, 1.25)])
+    obj.store = imodfile.Store([imodfile.StoreItem.int(10, 0, 2, 9)])
+    cont.store = imodfile.Store([imodfile.StoreItem(10, 4, 1, 2.5)])
+    mesh.store = imodfile.Store([imodfile.StoreItem(10, 4, 0, 8.5)])
+
+    assert len(model.store) == 1
+    assert model.store.items[0].value == pytest.approx(1.25)
+    assert obj.store.items[0].value_int == 9
+
+    path = str(tmp_path / "stores.mod")
+    model.save(path)
+    reloaded = imodfile.load(path)
+
+    assert reloaded.store.items[0].value == pytest.approx(1.25)
+    assert reloaded.objects[0].store.items[0].value_int == 9
+    assert reloaded.objects[0].contours[0].store.items[0].value == pytest.approx(2.5)
+    assert reloaded.objects[0].meshes[0].store.items[0].value == pytest.approx(8.5)
+
+
+def test_store_item_value_views_stay_in_step():
+    """The int and float views of a store value are the same four bytes."""
+    item = imodfile.StoreItem(10, 4, 1, 2.5)
+    assert item.value == pytest.approx(2.5)
+
+    item.value_int = 7
+    assert item.value_int == 7
+
+    item.value = 1.5
+    assert item.value == pytest.approx(1.5)
+
+    store = imodfile.Store()
+    store.add_float(1, 1.5)
+    store.add_int(2, 3)
+    assert len(store) == 2
+    assert store.items[1].value_int == 3
+
+    assert store.remove_item(0).index == 1
+    store.clear()
+    assert len(store) == 0

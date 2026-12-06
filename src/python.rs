@@ -194,6 +194,100 @@ fn numpy_to_points(arr: &PyReadonlyArray2<'_, f32>) -> PyResult<Vec<Ipoint>> {
         .collect())
 }
 
+/// Per-point size meaning "use the default line width".
+const DEFAULT_POINT_SIZE: f32 = -1.0;
+
+/// Resolve a possibly negative Python index against a collection length.
+fn index_of(index: isize, len: usize, what: &str) -> PyResult<usize> {
+    let resolved = if index < 0 {
+        index + len as isize
+    } else {
+        index
+    };
+    match usize::try_from(resolved) {
+        Ok(i) if i < len => Ok(i),
+        _ => Err(pyo3::exceptions::PyIndexError::new_err(format!(
+            "{what} index {index} out of range ({len})"
+        ))),
+    }
+}
+
+/// Resolve an insertion index: `0..=len`, with negatives counting from the end.
+fn insert_index_of(index: isize, len: usize, what: &str) -> PyResult<usize> {
+    let resolved = if index < 0 {
+        index + len as isize
+    } else {
+        index
+    };
+    match usize::try_from(resolved) {
+        Ok(i) if i <= len => Ok(i),
+        _ => Err(pyo3::exceptions::PyIndexError::new_err(format!(
+            "{what} index {index} out of range (0..={len})"
+        ))),
+    }
+}
+
+/// Mirror a point insertion in the per-point size list.
+///
+/// The reader rejects a `SIZE` chunk whose length disagrees with the point
+/// count, so a list that has fallen out of step is dropped instead of being
+/// written out.  Call before the point itself is inserted.
+fn sizes_insert(cont: &mut Icont, index: usize) {
+    let len = cont.pts.len();
+    if cont.sizes.as_ref().is_none_or(|sizes| sizes.len() != len) {
+        cont.sizes = None;
+        return;
+    }
+    if let Some(sizes) = cont.sizes.as_mut() {
+        sizes.insert(index, DEFAULT_POINT_SIZE);
+    }
+}
+
+/// Mirror a point removal in the per-point size list.  Call before the point
+/// itself is removed.
+fn sizes_remove(cont: &mut Icont, index: usize) {
+    let len = cont.pts.len();
+    if cont.sizes.as_ref().is_none_or(|sizes| sizes.len() != len) {
+        cont.sizes = None;
+        return;
+    }
+    if let Some(sizes) = cont.sizes.as_mut() {
+        sizes.remove(index);
+    }
+}
+
+/// Keep a mesh index list addressing the same vertices after an insertion.
+///
+/// Sentinel entries (end-of-list, polygon markers) are negative and therefore
+/// left alone.
+fn remap_indices_after_insert(list: &mut [i32], inserted: usize) {
+    let inserted = i32::try_from(inserted).unwrap_or(i32::MAX);
+    for entry in list.iter_mut() {
+        if *entry >= inserted {
+            *entry = entry.saturating_add(1);
+        }
+    }
+}
+
+/// Drop the index entries of a removed vertex and shift the rest down.
+fn remap_indices_after_remove(list: &mut Vec<i32>, removed: usize) {
+    let removed = i32::try_from(removed).unwrap_or(i32::MAX);
+    list.retain(|entry| *entry != removed);
+    for entry in list.iter_mut() {
+        if *entry > removed {
+            *entry = entry.saturating_sub(1);
+        }
+    }
+}
+
+/// The object header counts only non-thickness meshes.
+fn real_mesh_count(obj: &Iobj) -> usize {
+    obj.mesh
+        .iter()
+        .filter(|mesh| mesh.flag & IMOD_MESHFLAG_THICKNESS == 0)
+        .count()
+}
+
 // ─── Model ───────────────────────────────────────────────────────────────────
 
 /// An IMOD model — the root container for objects, views, and metadata.
@@ -342,6 +436,11 @@ impl PyModel {
     }
 
     /// Return all points as a single (N, 3) numpy array.
+    ///
+    /// The array is a fresh copy that concatenates every contour of every
+    /// object in order, so writing into it does not change the model and the
+    /// rows carry no contour provenance.  Use [`Object.contour_points`] or
+    /// `contour.points` for per-contour data.
     fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray2<f32>>> {
         let g = self.guard();
         let all: Vec<Ipoint> = g
@@ -351,6 +450,20 @@ impl PyModel {
             .flat_map(|o| o.cont.iter().flat_map(|c| c.pts.iter().copied()))
             .collect();
         points_to_numpy(py, &all)
+    }
+
+    /// General-purpose storage attached to the model.
+    ///
+    /// The returned [`Store`] is a copy; assign it back to persist changes.
+    #[getter]
+    fn store(&self) -> PyStore {
+        PyStore {
+            store: self.guard().model.store.clone(),
+        }
+    }
+    #[setter]
+    fn set_store(&self, val: PyStore) {
+        self.guard().model.store = val.store;
     }
 
     fn __repr__(&self) -> String {
@@ -502,7 +615,8 @@ impl PyObject {
     fn add_mesh(&self) -> PyResult<PyMesh> {
         let (mut g, oi) = self.locate()?;
         let id = g.ids.fresh();
-        let meshsize = count(g.object(oi)?.mesh.len() + 1, "mesh")?;
+        // The header counts real meshes only, and the new mesh is a real one.
+        let meshsize = count(real_mesh_count(g.object(oi)?) + 1, "mesh")?;
         let obj = g.object_mut(oi)?;
         let mi = obj.mesh.len();
         obj.mesh.push(Imesh::default());
@@ -517,7 +631,34 @@ impl PyObject {
         })
     }
 
+    /// Remove a mesh by index.
+    fn remove_mesh(&self, mi: usize) -> PyResult<()> {
+        let (mut g, oi) = self.locate()?;
+        let obj = g.object(oi)?;
+        let mesh_len = obj.mesh.len();
+        if mi >= mesh_len || mi >= g.mesh_ids(oi)?.len() {
+            return Err(pyo3::exceptions::PyIndexError::new_err(format!(
+                "mesh index {mi} out of range"
+            )));
+        }
+        let was_real = obj
+            .mesh
+            .get(mi)
+            .is_some_and(|mesh| mesh.flag & IMOD_MESHFLAG_THICKNESS == 0);
+        let meshsize = count(real_mesh_count(obj) - usize::from(was_real), "mesh")?;
+        let obj = g.object_mut(oi)?;
+        obj.mesh.remove(mi);
+        obj.meshsize = meshsize;
+        g.mesh_ids_mut(oi)?.remove(mi);
+        Ok(())
+    }
+
     /// Return contour points as a single (N, 3) numpy array.
+    ///
+    /// The array is a fresh copy that concatenates every contour in order, so
+    /// writing into it does not change the model and the rows carry no contour
+    /// provenance.  Use [`contour_points`] or `contour.points` instead when the
+    /// contour a point belongs to matters.
     fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray2<f32>>> {
         let (g, i) = self.locate()?;
         let all: Vec<Ipoint> = g
@@ -527,6 +668,51 @@ impl PyObject {
             .flat_map(|c| c.pts.iter().copied())
             .collect();
         points_to_numpy(py, &all)
+    }
+
+    /// Return the points of each contour as its own (N, 3) numpy array.
+    fn contour_points<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Vec<Bound<'py, numpy::PyArray2<f32>>>> {
+        let (g, i) = self.locate()?;
+        g.object(i)?
+            .cont
+            .iter()
+            .map(|cont| points_to_numpy(py, &cont.pts))
+            .collect()
+    }
+
+    /// Optional label list attached to this object.
+    ///
+    /// The returned [`Label`] is a copy; assign it back to persist changes.
+    #[getter]
+    fn label(&self) -> PyResult<Option<PyLabel>> {
+        let (g, i) = self.locate()?;
+        Ok(g.object(i)?.label.clone().map(|label| PyLabel { label }))
+    }
+    #[setter]
+    fn set_label(&self, val: Option<PyLabel>) -> PyResult<()> {
+        let (mut g, i) = self.locate()?;
+        g.object_mut(i)?.label = val.map(|label| label.label);
+        Ok(())
+    }
+
+    /// General-purpose storage attached to this object.
+    ///
+    /// The returned [`Store`] is a copy; assign it back to persist changes.
+    #[getter]
+    fn store(&self) -> PyResult<PyStore> {
+        let (g, i) = self.locate()?;
+        Ok(PyStore {
+            store: g.object(i)?.store.clone(),
+        })
+    }
+    #[setter]
+    fn set_store(&self, val: PyStore) -> PyResult<()> {
+        let (mut g, i) = self.locate()?;
+        g.object_mut(i)?.store = val.store;
+        Ok(())
     }
 
     fn __repr__(&self) -> PyResult<String> {
@@ -573,23 +759,149 @@ impl PyContour {
 
 #[pymethods]
 impl PyContour {
+    /// The contour's points as an (N, 3) numpy array.
+    ///
+    /// The array is a fresh copy; assign to this property to replace the
+    /// points.  Use [`point`]/[`set_point`]/[`add_point`] and friends to edit
+    /// individual points.
     #[getter]
     fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray2<f32>>> {
         let (g, oi, ci) = self.locate()?;
         points_to_numpy(py, &g.contour(oi, ci)?.pts)
     }
 
+    /// Replace every point.
+    ///
+    /// Per-point sizes are kept only when the new array has the same length;
+    /// otherwise they no longer describe the points and are dropped.
     #[setter]
     fn set_points(&self, arr: PyReadonlyArray2<'_, f32>) -> PyResult<()> {
         let pts = numpy_to_points(&arr)?;
         let (mut g, oi, ci) = self.locate()?;
         let psize = count(pts.len(), "contour point")?;
         let cont = g.contour_mut(oi, ci)?;
+        if cont
+            .sizes
+            .as_ref()
+            .is_some_and(|sizes| sizes.len() != pts.len())
+        {
+            cont.sizes = None;
+        }
         cont.psize = psize;
         cont.pts = pts;
-        // Per-point sizes describe the old points; the writer would emit a
-        // chunk that no longer matches the point count.
+        Ok(())
+    }
+
+    /// Number of points.
+    fn __len__(&self) -> PyResult<usize> {
+        let (g, oi, ci) = self.locate()?;
+        Ok(g.contour(oi, ci)?.pts.len())
+    }
+
+    /// Coordinates of one point as `(x, y, z)`; negative indices count from
+    /// the end.
+    fn point(&self, index: isize) -> PyResult<(f32, f32, f32)> {
+        let (g, oi, ci) = self.locate()?;
+        let cont = g.contour(oi, ci)?;
+        let i = index_of(index, cont.pts.len(), "point")?;
+        let pt = &cont.pts[i];
+        Ok((pt.x, pt.y, pt.z))
+    }
+
+    /// Move one point; per-point sizes are left untouched.
+    fn set_point(&self, index: isize, xyz: (f32, f32, f32)) -> PyResult<()> {
+        let (mut g, oi, ci) = self.locate()?;
+        let cont = g.contour_mut(oi, ci)?;
+        let i = index_of(index, cont.pts.len(), "point")?;
+        cont.pts[i] = Ipoint {
+            x: xyz.0,
+            y: xyz.1,
+            z: xyz.2,
+        };
+        Ok(())
+    }
+
+    /// Append a point.
+    fn add_point(&self, xyz: (f32, f32, f32)) -> PyResult<()> {
+        let (mut g, oi, ci) = self.locate()?;
+        let cont = g.contour_mut(oi, ci)?;
+        let psize = count(cont.pts.len() + 1, "contour point")?;
+        let index = cont.pts.len();
+        sizes_insert(cont, index);
+        cont.pts.push(Ipoint {
+            x: xyz.0,
+            y: xyz.1,
+            z: xyz.2,
+        });
+        cont.psize = psize;
+        Ok(())
+    }
+
+    /// Insert a point before `index`; `index` may equal the point count to
+    /// append.
+    fn insert_point(&self, index: isize, xyz: (f32, f32, f32)) -> PyResult<()> {
+        let (mut g, oi, ci) = self.locate()?;
+        let cont = g.contour_mut(oi, ci)?;
+        let psize = count(cont.pts.len() + 1, "contour point")?;
+        let i = insert_index_of(index, cont.pts.len(), "point")?;
+        sizes_insert(cont, i);
+        cont.pts.insert(
+            i,
+            Ipoint {
+                x: xyz.0,
+                y: xyz.1,
+                z: xyz.2,
+            },
+        );
+        cont.psize = psize;
+        Ok(())
+    }
+
+    /// Remove a point and return its coordinates.
+    fn remove_point(&self, index: isize) -> PyResult<(f32, f32, f32)> {
+        let (mut g, oi, ci) = self.locate()?;
+        let cont = g.contour_mut(oi, ci)?;
+        let len = cont.pts.len();
+        let i = index_of(index, len, "point")?;
+        let psize = count(len - 1, "contour point")?;
+        sizes_remove(cont, i);
+        let pt = cont.pts.remove(i);
+        cont.psize = psize;
+        Ok((pt.x, pt.y, pt.z))
+    }
+
+    /// Drop every point, along with any per-point sizes.
+    fn clear_points(&self) -> PyResult<()> {
+        let (mut g, oi, ci) = self.locate()?;
+        let cont = g.contour_mut(oi, ci)?;
+        cont.pts.clear();
         cont.sizes = None;
+        cont.psize = 0;
+        Ok(())
+    }
+
+    /// Per-point sizes for variable-width display, or `None`.
+    ///
+    /// A list must hold one value per point; `-1.0` means "default width".
+    #[getter]
+    fn sizes(&self) -> PyResult<Option<Vec<f32>>> {
+        let (g, oi, ci) = self.locate()?;
+        Ok(g.contour(oi, ci)?.sizes.clone())
+    }
+    #[setter]
+    fn set_sizes(&self, val: Option<Vec<f32>>) -> PyResult<()> {
+        let (mut g, oi, ci) = self.locate()?;
+        let cont = g.contour_mut(oi, ci)?;
+        if let Some(sizes) = val.as_ref() {
+            let points = cont.pts.len();
+            if sizes.len() != points {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "sizes holds {} values but the contour has {points} points",
+                    sizes.len()
+                )));
+            }
+        }
+        cont.sizes = val;
         Ok(())
     }
 
@@ -635,6 +947,41 @@ impl PyContour {
         Ok(())
     }
 
+    /// Optional label list attached to this contour.
+    ///
+    /// The returned [`Label`] is a copy; assign it back to persist changes.
+    #[getter]
+    fn label(&self) -> PyResult<Option<PyLabel>> {
+        let (g, oi, ci) = self.locate()?;
+        Ok(g.contour(oi, ci)?
+            .label
+            .clone()
+            .map(|label| PyLabel { label }))
+    }
+    #[setter]
+    fn set_label(&self, val: Option<PyLabel>) -> PyResult<()> {
+        let (mut g, oi, ci) = self.locate()?;
+        g.contour_mut(oi, ci)?.label = val.map(|label| label.label);
+        Ok(())
+    }
+
+    /// General-purpose storage attached to this contour.
+    ///
+    /// The returned [`Store`] is a copy; assign it back to persist changes.
+    #[getter]
+    fn store(&self) -> PyResult<PyStore> {
+        let (g, oi, ci) = self.locate()?;
+        Ok(PyStore {
+            store: g.contour(oi, ci)?.store.clone(),
+        })
+    }
+    #[setter]
+    fn set_store(&self, val: PyStore) -> PyResult<()> {
+        let (mut g, oi, ci) = self.locate()?;
+        g.contour_mut(oi, ci)?.store = val.store;
+        Ok(())
+    }
+
     fn __repr__(&self) -> PyResult<String> {
         let (g, oi, ci) = self.locate()?;
         let c = g.contour(oi, ci)?;
@@ -674,6 +1021,10 @@ impl PyMesh {
 
 #[pymethods]
 impl PyMesh {
+    /// The mesh vertices as an (N, 3) numpy array.
+    ///
+    /// The array is a fresh copy; assign to this property to replace the
+    /// vertices.
     #[getter]
     fn vertices<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray2<f32>>> {
         let (g, oi, mi) = self.locate()?;
@@ -688,6 +1039,97 @@ impl PyMesh {
         let m = g.mesh_mut(oi, mi)?;
         m.vsize = vsize;
         m.vert = verts;
+        Ok(())
+    }
+
+    /// Number of vertices.
+    fn __len__(&self) -> PyResult<usize> {
+        let (g, oi, mi) = self.locate()?;
+        Ok(g.mesh(oi, mi)?.vert.len())
+    }
+
+    /// Coordinates of one vertex as `(x, y, z)`; negative indices count from
+    /// the end.
+    fn vertex(&self, index: isize) -> PyResult<(f32, f32, f32)> {
+        let (g, oi, mi) = self.locate()?;
+        let mesh = g.mesh(oi, mi)?;
+        let i = index_of(index, mesh.vert.len(), "vertex")?;
+        let pt = &mesh.vert[i];
+        Ok((pt.x, pt.y, pt.z))
+    }
+
+    /// Move one vertex; the index list is untouched.
+    fn set_vertex(&self, index: isize, xyz: (f32, f32, f32)) -> PyResult<()> {
+        let (mut g, oi, mi) = self.locate()?;
+        let mesh = g.mesh_mut(oi, mi)?;
+        let i = index_of(index, mesh.vert.len(), "vertex")?;
+        mesh.vert[i] = Ipoint {
+            x: xyz.0,
+            y: xyz.1,
+            z: xyz.2,
+        };
+        Ok(())
+    }
+
+    /// Append a vertex; existing index entries keep addressing the same
+    /// vertices.
+    fn add_vertex(&self, xyz: (f32, f32, f32)) -> PyResult<()> {
+        let (mut g, oi, mi) = self.locate()?;
+        let mesh = g.mesh_mut(oi, mi)?;
+        let vsize = count(mesh.vert.len() + 1, "mesh vertex")?;
+        mesh.vert.push(Ipoint {
+            x: xyz.0,
+            y: xyz.1,
+            z: xyz.2,
+        });
+        mesh.vsize = vsize;
+        Ok(())
+    }
+
+    /// Insert a vertex before `index`, shifting the index entries that address
+    /// the vertices at or after it.
+    fn insert_vertex(&self, index: isize, xyz: (f32, f32, f32)) -> PyResult<()> {
+        let (mut g, oi, mi) = self.locate()?;
+        let mesh = g.mesh_mut(oi, mi)?;
+        let vsize = count(mesh.vert.len() + 1, "mesh vertex")?;
+        let i = insert_index_of(index, mesh.vert.len(), "vertex")?;
+        remap_indices_after_insert(&mut mesh.list, i);
+        mesh.vert.insert(
+            i,
+            Ipoint {
+                x: xyz.0,
+                y: xyz.1,
+                z: xyz.2,
+            },
+        );
+        mesh.vsize = vsize;
+        Ok(())
+    }
+
+    /// Remove a vertex and return its coordinates.
+    ///
+    /// Index entries that address the removed vertex are dropped and the rest
+    /// are shifted down, so the index list keeps addressing the same vertices.
+    fn remove_vertex(&self, index: isize) -> PyResult<(f32, f32, f32)> {
+        let (mut g, oi, mi) = self.locate()?;
+        let mesh = g.mesh_mut(oi, mi)?;
+        let len = mesh.vert.len();
+        let i = index_of(index, len, "vertex")?;
+        let vsize = count(len - 1, "mesh vertex")?;
+        remap_indices_after_remove(&mut mesh.list, i);
+        let pt = mesh.vert.remove(i);
+        mesh.vsize = vsize;
+        Ok((pt.x, pt.y, pt.z))
+    }
+
+    /// Drop every vertex and the whole index list.
+    fn clear_vertices(&self) -> PyResult<()> {
+        let (mut g, oi, mi) = self.locate()?;
+        let mesh = g.mesh_mut(oi, mi)?;
+        mesh.vert.clear();
+        mesh.list.clear();
+        mesh.vsize = 0;
+        mesh.lsize = 0;
         Ok(())
     }
 
@@ -706,10 +1148,300 @@ impl PyMesh {
         Ok(())
     }
 
+    /// General-purpose storage attached to this mesh.
+    ///
+    /// The returned [`Store`] is a copy; assign it back to persist changes.
+    #[getter]
+    fn store(&self) -> PyResult<PyStore> {
+        let (g, oi, mi) = self.locate()?;
+        Ok(PyStore {
+            store: g.mesh(oi, mi)?.store.clone(),
+        })
+    }
+    #[setter]
+    fn set_store(&self, val: PyStore) -> PyResult<()> {
+        let (mut g, oi, mi) = self.locate()?;
+        g.mesh_mut(oi, mi)?.store = val.store;
+        Ok(())
+    }
+
     fn __repr__(&self) -> PyResult<String> {
         let (g, oi, mi) = self.locate()?;
         let m = g.mesh(oi, mi)?;
         Ok(format!("Mesh(vertices={}, indices={})", m.vsize, m.lsize))
+    }
+}
+
+// ─── Label ───────────────────────────────────────────────────────────────────
+
+/// One entry of a label list: a name plus the index it refers to.
+#[pyclass(name = "LabelItem", from_py_object)]
+#[derive(Debug, Clone)]
+pub struct PyLabelItem {
+    item: IlabelItem,
+}
+
+#[pymethods]
+impl PyLabelItem {
+    #[new]
+    fn new(name: String, index: i32) -> Self {
+        PyLabelItem {
+            item: IlabelItem { name, index },
+        }
+    }
+
+    #[getter]
+    fn name(&self) -> String {
+        self.item.name.clone()
+    }
+    #[setter]
+    fn set_name(&mut self, val: String) {
+        self.item.name = val;
+    }
+
+    #[getter]
+    fn index(&self) -> i32 {
+        self.item.index
+    }
+    #[setter]
+    fn set_index(&mut self, val: i32) {
+        self.item.index = val;
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "LabelItem(name={:?}, index={})",
+            self.item.name, self.item.index
+        )
+    }
+}
+
+/// A label list attached to an object or a contour.
+#[pyclass(name = "Label", from_py_object)]
+#[derive(Debug, Clone, Default)]
+pub struct PyLabel {
+    label: Ilabel,
+}
+
+#[pymethods]
+impl PyLabel {
+    #[new]
+    #[pyo3(signature = (name = None, items = None))]
+    fn new(name: Option<String>, items: Option<Vec<PyLabelItem>>) -> Self {
+        PyLabel {
+            label: Ilabel {
+                name,
+                items: items
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|item| item.item)
+                    .collect(),
+            },
+        }
+    }
+
+    /// Optional group name.
+    #[getter]
+    fn name(&self) -> Option<String> {
+        self.label.name.clone()
+    }
+    #[setter]
+    fn set_name(&mut self, val: Option<String>) {
+        self.label.name = val;
+    }
+
+    #[getter]
+    fn items(&self) -> Vec<PyLabelItem> {
+        self.label
+            .items
+            .iter()
+            .cloned()
+            .map(|item| PyLabelItem { item })
+            .collect()
+    }
+    #[setter]
+    fn set_items(&mut self, val: Vec<PyLabelItem>) {
+        self.label.items = val.into_iter().map(|item| item.item).collect();
+    }
+
+    fn __len__(&self) -> usize {
+        self.label.items.len()
+    }
+
+    /// Append a label item.
+    fn add_item(&mut self, name: String, index: i32) {
+        self.label.items.push(IlabelItem { name, index });
+    }
+
+    /// Remove a label item and return it.
+    fn remove_item(&mut self, index: isize) -> PyResult<PyLabelItem> {
+        let i = index_of(index, self.label.items.len(), "label item")?;
+        Ok(PyLabelItem {
+            item: self.label.items.remove(i),
+        })
+    }
+
+    fn __repr__(&self) -> String {
+        let name = self
+            .label
+            .name
+            .as_deref()
+            .map_or_else(|| "None".to_string(), |name| format!("{name:?}"));
+        format!("Label(name={name}, items={})", self.label.items.len())
+    }
+}
+
+// ─── Store ───────────────────────────────────────────────────────────────────
+
+/// One record of the IMOD general-purpose storage.
+///
+/// The value is a union of an int and a float over the same four bytes;
+/// assigning either view keeps the other in step.
+#[pyclass(name = "StoreItem", from_py_object)]
+#[derive(Debug, Clone)]
+pub struct PyStoreItem {
+    item: IstoreItem,
+}
+
+#[pymethods]
+impl PyStoreItem {
+    /// Build a record whose value is a float.
+    #[new]
+    fn new(kind: u16, flags: u16, index: i32, value: f32) -> Self {
+        PyStoreItem {
+            item: IstoreItem::float(kind, flags, index, value),
+        }
+    }
+
+    /// Build a record whose value is an int.
+    #[staticmethod]
+    fn int(kind: u16, flags: u16, index: i32, value: i32) -> Self {
+        PyStoreItem {
+            item: IstoreItem::int(kind, flags, index, value),
+        }
+    }
+
+    #[getter]
+    fn kind(&self) -> u16 {
+        self.item.kind
+    }
+    #[setter]
+    fn set_kind(&mut self, val: u16) {
+        self.item.kind = val;
+    }
+
+    #[getter]
+    fn flags(&self) -> u16 {
+        self.item.flags
+    }
+    #[setter]
+    fn set_flags(&mut self, val: u16) {
+        self.item.flags = val;
+    }
+
+    #[getter]
+    fn index(&self) -> i32 {
+        self.item.index
+    }
+    #[setter]
+    fn set_index(&mut self, val: i32) {
+        self.item.index = val;
+    }
+
+    /// The value read as a float.
+    #[getter]
+    fn value(&self) -> f32 {
+        self.item.value_f
+    }
+    #[setter]
+    fn set_value(&mut self, val: f32) {
+        self.item = IstoreItem::float(self.item.kind, self.item.flags, self.item.index, val);
+    }
+
+    /// The value read as an int.
+    #[getter]
+    fn value_int(&self) -> i32 {
+        self.item.value_i
+    }
+    #[setter]
+    fn set_value_int(&mut self, val: i32) {
+        self.item = IstoreItem::int(self.item.kind, self.item.flags, self.item.index, val);
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "StoreItem(kind={}, flags={}, index={}, value={}, value_int={})",
+            self.item.kind, self.item.flags, self.item.index, self.item.value_f, self.item.value_i
+        )
+    }
+}
+
+/// General-purpose storage attached to a model, object, contour, or mesh.
+#[pyclass(name = "Store", from_py_object)]
+#[derive(Debug, Clone, Default)]
+pub struct PyStore {
+    store: Istore,
+}
+
+#[pymethods]
+impl PyStore {
+    #[new]
+    #[pyo3(signature = (items = None))]
+    fn new(items: Option<Vec<PyStoreItem>>) -> Self {
+        PyStore {
+            store: Istore {
+                items: items
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|item| item.item)
+                    .collect(),
+            },
+        }
+    }
+
+    #[getter]
+    fn items(&self) -> Vec<PyStoreItem> {
+        self.store
+            .items
+            .iter()
+            .cloned()
+            .map(|item| PyStoreItem { item })
+            .collect()
+    }
+    #[setter]
+    fn set_items(&mut self, val: Vec<PyStoreItem>) {
+        self.store.items = val.into_iter().map(|item| item.item).collect();
+    }
+
+    fn __len__(&self) -> usize {
+        self.store.items.len()
+    }
+
+    /// Append a general float value at `index`.
+    fn add_float(&mut self, index: i32, value: f32) {
+        self.store.add_float(index, value);
+    }
+
+    /// Append a general int value at `index`.
+    fn add_int(&mut self, index: i32, value: i32) {
+        self.store.add_int(index, value);
+    }
+
+    /// Remove a record and return it.
+    fn remove_item(&mut self, index: isize) -> PyResult<PyStoreItem> {
+        let i = index_of(index, self.store.items.len(), "store item")?;
+        Ok(PyStoreItem {
+            item: self.store.items.remove(i),
+        })
+    }
+
+    /// Drop every record.
+    fn clear(&mut self) {
+        self.store.items.clear();
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Store(items={})", self.store.items.len())
     }
 }
 
@@ -754,6 +1486,10 @@ fn imodfile(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyObject>()?;
     m.add_class::<PyContour>()?;
     m.add_class::<PyMesh>()?;
+    m.add_class::<PyLabel>()?;
+    m.add_class::<PyLabelItem>()?;
+    m.add_class::<PyStore>()?;
+    m.add_class::<PyStoreItem>()?;
 
     m.add_function(wrap_pyfunction!(load_py, m)?)?;
 
