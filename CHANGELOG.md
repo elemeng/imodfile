@@ -56,6 +56,21 @@ Other:
   flags.
 - `ImodError` is `#[non_exhaustive]`.
 
+No panics outside tests:
+
+- Library, binding, and CLI code contain no `unwrap`, `expect`, or `panic!`.
+  Clippy now denies `unwrap_used`, `expect_used`, `panic`, `todo`,
+  `unimplemented`, and `unreachable`; tests are exempted through `clippy.toml`.
+- Python handles raise `IndexError` when their element is missing instead of
+  aborting the interpreter, and a rejected insert or removal no longer leaves
+  the model and its handle ids out of step.
+- The ASCII reader collects per-point sizes as points are read, so a
+  file-declared point count can no longer drive a large allocation.
+- The binary writer rejects `VIEW` chunk sizes and label lengths that do not
+  fit their stored fields instead of overflowing or truncating them.
+- The CLI reports stdout/stderr write failures — a closed pipe, for example —
+  and exits with status 1 instead of panicking.
+
 ### Changed
 
 - Upgraded PyO3 to 0.30 and rust-numpy to 0.30.

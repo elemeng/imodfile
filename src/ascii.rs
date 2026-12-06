@@ -69,23 +69,16 @@ fn field<'a>(parts: &'a [&'a str], index: usize, line: usize, what: &str) -> Imo
     }
 }
 
-/// Parse `count` whitespace-separated numbers from a single line.
-fn parse_n<T: FromStr>(
-    parts: &[&str],
-    count: usize,
-    line: usize,
-    what: &str,
-) -> ImodResult<Vec<T>> {
-    if parts.len() < count {
-        return corrupt(
-            line,
-            format!("{what} needs {count} values, found {}", parts.len()),
-        );
+/// Parse the first three whitespace-separated numbers on a line.
+fn parse_triple<T: FromStr>(parts: &[&str], line: usize, what: &str) -> ImodResult<[T; 3]> {
+    let mut values = Vec::with_capacity(3);
+    for value in parts.iter().take(3) {
+        values.push(parse::<T>(value, line, what)?);
     }
-    parts[..count]
-        .iter()
-        .map(|value| parse::<T>(value, line, what))
-        .collect()
+    let found = values.len();
+    <[T; 3]>::try_from(values).map_err(|_| {
+        ImodError::CorruptData(format!("line {line}: {what} needs 3 values, found {found}"))
+    })
 }
 
 fn units_to_str(units: i32) -> &'static str {
@@ -159,7 +152,10 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
 
     while let Some((line_no, line)) = lines.next()? {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        match parts[0] {
+        let Some((keyword, _)) = parts.split_first() else {
+            continue;
+        };
+        match *keyword {
             "object" => {
                 let ob = parse::<usize>(
                     field(&parts, 1, line_no, "object index")?,
@@ -211,13 +207,14 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
                     line_no,
                     "point count",
                 )?;
-                if co != model.obj[oi].cont.len() {
+                let Some(obj) = model.obj.get_mut(oi) else {
+                    return corrupt(line_no, "contour outside of an object");
+                };
+                let cont_len = obj.cont.len();
+                if co != cont_len {
                     return corrupt(
                         line_no,
-                        format!(
-                            "contour index {co} is out of order (expected {})",
-                            model.obj[oi].cont.len()
-                        ),
+                        format!("contour index {co} is out of order (expected {cont_len})"),
                     );
                 }
 
@@ -225,7 +222,10 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
                     surf,
                     ..Icont::default()
                 };
-                let mut sizes: Option<Vec<f32>> = None;
+                // Sizes grow with the points actually read, so the declared
+                // point count cannot drive an allocation on its own.
+                let mut sizes: Vec<f32> = Vec::new();
+                let mut has_sizes = false;
                 for _ in 0..npts {
                     let (pt_line_no, pt_line) = match lines.next()? {
                         Some(found) => found,
@@ -239,22 +239,21 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
                         }
                     };
                     let pt_parts: Vec<&str> = pt_line.split_whitespace().collect();
-                    let coords = parse_n::<f32>(&pt_parts, 3, pt_line_no, "point coordinate")?;
-                    cont.pts.push(Ipoint {
-                        x: coords[0],
-                        y: coords[1],
-                        z: coords[2],
-                    });
-                    if let Some(size) = pt_parts.get(3) {
-                        let size = parse::<f32>(size, pt_line_no, "point size")?;
-                        let index = cont.pts.len() - 1;
-                        sizes.get_or_insert_with(|| vec![-1.0; npts])[index] = size;
-                    }
+                    let [x, y, z] = parse_triple::<f32>(&pt_parts, pt_line_no, "point coordinate")?;
+                    cont.pts.push(Ipoint { x, y, z });
+                    let size = match pt_parts.get(3) {
+                        Some(text) => {
+                            has_sizes = true;
+                            parse::<f32>(text, pt_line_no, "point size")?
+                        }
+                        None => -1.0,
+                    };
+                    sizes.push(size);
                 }
                 cont.psize = cont.pts.len() as i32;
-                cont.sizes = sizes;
+                cont.sizes = has_sizes.then_some(sizes);
 
-                model.obj[oi].cont.push(cont);
+                obj.cont.push(cont);
                 current_cont = Some(co);
                 current_mesh = None;
             }
@@ -279,13 +278,14 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
                     line_no,
                     "index count",
                 )?;
-                if mh != model.obj[oi].mesh.len() {
+                let Some(obj) = model.obj.get_mut(oi) else {
+                    return corrupt(line_no, "mesh outside of an object");
+                };
+                let mesh_len = obj.mesh.len();
+                if mh != mesh_len {
                     return corrupt(
                         line_no,
-                        format!(
-                            "mesh index {mh} is out of order (expected {})",
-                            model.obj[oi].mesh.len()
-                        ),
+                        format!("mesh index {mh} is out of order (expected {mesh_len})"),
                     );
                 }
 
@@ -303,12 +303,8 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
                         }
                     };
                     let v_parts: Vec<&str> = v_line.split_whitespace().collect();
-                    let coords = parse_n::<f32>(&v_parts, 3, v_line_no, "vertex coordinate")?;
-                    mesh.vert.push(Ipoint {
-                        x: coords[0],
-                        y: coords[1],
-                        z: coords[2],
-                    });
+                    let [x, y, z] = parse_triple::<f32>(&v_parts, v_line_no, "vertex coordinate")?;
+                    mesh.vert.push(Ipoint { x, y, z });
                 }
                 for _ in 0..lsize {
                     let (i_line_no, i_line) = match lines.next()? {
@@ -328,21 +324,17 @@ pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
                 mesh.vsize = mesh.vert.len() as i32;
                 mesh.lsize = mesh.list.len() as i32;
 
-                model.obj[oi].mesh.push(mesh);
+                obj.mesh.push(mesh);
                 current_mesh = Some(mh);
                 current_cont = None;
             }
 
             _ => {
                 if let Some(oi) = current_obj {
-                    parse_object_property(
-                        &mut model.obj[oi],
-                        &line,
-                        &parts,
-                        line_no,
-                        current_cont,
-                        current_mesh,
-                    )?;
+                    let Some(obj) = model.obj.get_mut(oi) else {
+                        return corrupt(line_no, "property outside of an object");
+                    };
+                    parse_object_property(obj, &line, &parts, line_no, current_cont, current_mesh)?;
                 } else {
                     parse_model_property(&mut model, &line, &parts, line_no)?;
                 }
@@ -365,34 +357,36 @@ fn parse_model_property(
     parts: &[&str],
     line_no: usize,
 ) -> ImodResult<()> {
-    let keyword = parts[0];
-    match keyword {
+    let Some((keyword, rest)) = parts.split_first() else {
+        return corrupt(line_no, "empty property line");
+    };
+    match *keyword {
         "name" => {
             model.name = line.strip_prefix("name").unwrap_or("").trim().to_string();
         }
         "max" => {
-            let v = parse_n::<i32>(&parts[1..], 3, line_no, "max")?;
-            model.xmax = v[0];
-            model.ymax = v[1];
-            model.zmax = v[2];
+            let [xmax, ymax, zmax] = parse_triple::<i32>(rest, line_no, "max")?;
+            model.xmax = xmax;
+            model.ymax = ymax;
+            model.zmax = zmax;
         }
         "offsets" => {
-            let v = parse_n::<f32>(&parts[1..], 3, line_no, "offsets")?;
-            model.xoffset = v[0];
-            model.yoffset = v[1];
-            model.zoffset = v[2];
+            let [xoffset, yoffset, zoffset] = parse_triple::<f32>(rest, line_no, "offsets")?;
+            model.xoffset = xoffset;
+            model.yoffset = yoffset;
+            model.zoffset = zoffset;
         }
         "angles" => {
-            let v = parse_n::<f32>(&parts[1..], 3, line_no, "angles")?;
-            model.alpha = v[0];
-            model.beta = v[1];
-            model.gamma = v[2];
+            let [alpha, beta, gamma] = parse_triple::<f32>(rest, line_no, "angles")?;
+            model.alpha = alpha;
+            model.beta = beta;
+            model.gamma = gamma;
         }
         "scale" => {
-            let v = parse_n::<f32>(&parts[1..], 3, line_no, "scale")?;
-            model.xscale = v[0];
-            model.yscale = v[1];
-            model.zscale = v[2];
+            let [xscale, yscale, zscale] = parse_triple::<f32>(rest, line_no, "scale")?;
+            model.xscale = xscale;
+            model.yscale = yscale;
+            model.zscale = zscale;
         }
         "mousemode" => {
             model.mousemode = parse(field(parts, 1, line_no, "mousemode")?, line_no, "mousemode")?;
@@ -443,11 +437,11 @@ fn parse_model_property(
             )?;
         }
         "cindex" => {
-            let v = parse_n::<i32>(&parts[1..], 3, line_no, "cindex")?;
+            let [object, contour, point] = parse_triple::<i32>(rest, line_no, "cindex")?;
             model.cindex = Iindex {
-                object: v[0],
-                contour: v[1],
-                point: v[2],
+                object,
+                contour,
+                point,
             };
         }
         "ctime" => {
@@ -458,14 +452,10 @@ fn parse_model_property(
         }
         "refcurscale" | "refcurtrans" | "refcurrot" | "refoldscale" | "refoldtrans"
         | "refoldrot" => {
-            let v = parse_n::<f32>(&parts[1..], 3, line_no, keyword)?;
-            let point = Ipoint {
-                x: v[0],
-                y: v[1],
-                z: v[2],
-            };
+            let [x, y, z] = parse_triple::<f32>(rest, line_no, keyword)?;
+            let point = Ipoint { x, y, z };
             let ref_img = model.ref_image.get_or_insert_with(IrefImage::default);
-            match keyword {
+            match *keyword {
                 "refcurscale" => ref_img.cscale = point,
                 "refcurtrans" => ref_img.ctrans = point,
                 "refcurrot" => ref_img.crot = point,
@@ -487,16 +477,18 @@ fn parse_object_property(
     cont_idx: Option<usize>,
     mesh_idx: Option<usize>,
 ) -> ImodResult<()> {
-    let keyword = parts[0];
-    match keyword {
+    let Some((keyword, rest)) = parts.split_first() else {
+        return corrupt(line_no, "empty property line");
+    };
+    match *keyword {
         "name" => {
             obj.name = line.strip_prefix("name").unwrap_or("").trim().to_string();
         }
         "color" => {
-            let v = parse_n::<f32>(&parts[1..], 3, line_no, "color")?;
-            obj.red = v[0];
-            obj.green = v[1];
-            obj.blue = v[2];
+            let [red, green, blue] = parse_triple::<f32>(rest, line_no, "color")?;
+            obj.red = red;
+            obj.green = green;
+            obj.blue = blue;
             obj.trans = parse(
                 field(parts, 4, line_no, "transparency")?,
                 line_no,
@@ -504,10 +496,10 @@ fn parse_object_property(
             )?;
         }
         "Fillcolor" => {
-            let v = parse_n::<u8>(&parts[1..], 3, line_no, "fill colour")?;
-            obj.fillred = v[0];
-            obj.fillgreen = v[1];
-            obj.fillblue = v[2];
+            let [fillred, fillgreen, fillblue] = parse_triple::<u8>(rest, line_no, "fill colour")?;
+            obj.fillred = fillred;
+            obj.fillgreen = fillgreen;
+            obj.fillblue = fillblue;
         }
         "open" => obj.flags |= IMOD_OBJFLAG_OPEN,
         "closed" => obj.flags &= !IMOD_OBJFLAG_OPEN,
@@ -553,35 +545,50 @@ fn parse_object_property(
                 Some(idx) => idx,
                 None => return corrupt(line_no, "contflags outside of a contour"),
             };
-            obj.cont[idx].flags = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
+            let Some(cont) = obj.cont.get_mut(idx) else {
+                return corrupt(line_no, "contflags outside of a contour");
+            };
+            cont.flags = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
         "conttime" => {
             let idx = match cont_idx {
                 Some(idx) => idx,
                 None => return corrupt(line_no, "conttime outside of a contour"),
             };
-            obj.cont[idx].time = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
+            let Some(cont) = obj.cont.get_mut(idx) else {
+                return corrupt(line_no, "conttime outside of a contour");
+            };
+            cont.time = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
         "Meshflags" => {
             let idx = match mesh_idx {
                 Some(idx) => idx,
                 None => return corrupt(line_no, "Meshflags outside of a mesh"),
             };
-            obj.mesh[idx].flag = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
+            let Some(mesh) = obj.mesh.get_mut(idx) else {
+                return corrupt(line_no, "Meshflags outside of a mesh");
+            };
+            mesh.flag = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
         "Meshtime" => {
             let idx = match mesh_idx {
                 Some(idx) => idx,
                 None => return corrupt(line_no, "Meshtime outside of a mesh"),
             };
-            obj.mesh[idx].time = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
+            let Some(mesh) = obj.mesh.get_mut(idx) else {
+                return corrupt(line_no, "Meshtime outside of a mesh");
+            };
+            mesh.time = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
         "Meshsurf" => {
             let idx = match mesh_idx {
                 Some(idx) => idx,
                 None => return corrupt(line_no, "Meshsurf outside of a mesh"),
             };
-            obj.mesh[idx].surf = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
+            let Some(mesh) = obj.mesh.get_mut(idx) else {
+                return corrupt(line_no, "Meshsurf outside of a mesh");
+            };
+            mesh.surf = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
         _ => {}
     }

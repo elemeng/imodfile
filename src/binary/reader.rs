@@ -733,7 +733,7 @@ fn read_mesh<R: ReadImod>(reader: &mut R) -> ImodResult<Imesh> {
 fn read_label<R: ReadImod>(reader: &mut R) -> ImodResult<Ilabel> {
     // The chunk declares its total size; strings inside are padded to 4 bytes.
     let chunk_size = reader.read_u32()?;
-    let mut consumed: u32 = 0;
+    let mut consumed: usize = 0;
 
     let nl = count(reader.read_i32()?, "label count")?;
     let name_len = count(reader.read_i32()?, "label name length")?;
@@ -741,7 +741,9 @@ fn read_label<R: ReadImod>(reader: &mut R) -> ImodResult<Ilabel> {
 
     let padded_name = pad4(name_len)?;
     let name_bytes = reader.read_bytes(padded_name)?;
-    consumed += padded_name as u32;
+    consumed = consumed
+        .checked_add(padded_name)
+        .ok_or_else(|| ImodError::CorruptData("label chunk size overflows".into()))?;
     let name = trimmed_string(&name_bytes);
 
     let mut items = Vec::new();
@@ -750,15 +752,17 @@ fn read_label<R: ReadImod>(reader: &mut R) -> ImodResult<Ilabel> {
         let item_len = count(reader.read_i32()?, "label item length")?;
         let padded_item = pad4(item_len)?;
         let bytes = reader.read_bytes(padded_item)?;
-        consumed += 8 + padded_item as u32;
+        consumed = consumed
+            .checked_add(8 + padded_item)
+            .ok_or_else(|| ImodError::CorruptData("label chunk size overflows".into()))?;
         items.push(IlabelItem {
             name: trimmed_string(&bytes).unwrap_or_default(),
             index,
         });
     }
 
-    if chunk_size > consumed {
-        reader.skip(chunk_size - consumed)?;
+    if chunk_size as usize > consumed {
+        reader.skip((chunk_size as usize - consumed) as u32)?;
     }
 
     Ok(Ilabel { name, items })

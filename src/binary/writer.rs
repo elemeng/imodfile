@@ -405,23 +405,21 @@ fn write_label<W: WriteImod>(writer: &mut W, tag: u32, label: &Ilabel) -> ImodRe
     let name_pad = name_len_padded - name_len_actual;
 
     // Item sizes
-    let mut total = 4 + 4; // nl + name_len
-    total += name_len_padded as u32;
+    let mut total: usize = 4 + 4; // nl + name_len
+    total += name_len_padded;
     for item in &label.items {
-        let item_bytes = item.name.as_bytes();
-        let item_actual = item_bytes.len() + 1;
-        let item_padded = item_actual.div_ceil(4) * 4;
+        let item_padded = (item.name.len() + 1).div_ceil(4) * 4;
         total += 4 + 4; // index + item_len
-        total += item_padded as u32;
+        total += item_padded;
     }
 
-    writer.write_u32(total)?;
+    writer.write_u32(byte_size(total, "label chunk")?)?;
 
     // Number of labels
-    writer.write_i32(label.items.len() as i32)?;
+    writer.write_i32(count(label.items.len(), "label item")?)?;
 
     // Padded name length + name data
-    writer.write_i32(name_len_padded as i32)?;
+    writer.write_i32(count(name_len_padded, "label name")?)?;
     writer.write_bytes(name_bytes)?;
     writer.write_u8(0)?;
     for _ in 0..name_pad {
@@ -436,7 +434,7 @@ fn write_label<W: WriteImod>(writer: &mut W, tag: u32, label: &Ilabel) -> ImodRe
         let item_padded = item_actual.div_ceil(4) * 4;
         let item_pad = item_padded - item_actual;
 
-        writer.write_i32(item_padded as i32)?;
+        writer.write_i32(count(item_padded, "label item")?)?;
         writer.write_bytes(item_bytes)?;
         writer.write_u8(0)?;
         for _ in 0..item_pad {
@@ -518,7 +516,11 @@ fn write_view<W: WriteImod>(writer: &mut W, view: &Iview) -> ImodResult<()> {
     //   objvsize + bytesObjv                (8 bytes)        → cum 184
     //   objview data                        (variable)
     // View clip planes are stored separately as MCLP chunks.
-    let chunk_size = VIEW_FIXED_SIZE + 8 + byte_size(view.objview.len(), "view object-view data")?;
+    let objview_size = byte_size(view.objview.len(), "view object-view data")?;
+    let chunk_size = VIEW_FIXED_SIZE
+        .checked_add(8)
+        .and_then(|size| size.checked_add(objview_size))
+        .ok_or_else(|| ImodError::CorruptData("VIEW chunk size does not fit in u32".into()))?;
     writer.write_u32(chunk_size)?;
 
     // Section 1: fovy, rad, aspect, cnear, cfar, rot, trans, scale (14 floats)
