@@ -3,7 +3,7 @@
 //! Provides Python classes that mirror the Rust data model with full
 //! read/write access.  Point data is exchanged as NumPy arrays.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use numpy::{PyArrayMethods, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -16,24 +16,88 @@ use crate::model::*;
 /// Map a model error to the closest Python exception type.
 fn imod_err(e: ImodError) -> PyErr {
     match e {
-        ImodError::Io(err) => io_err(err),
+        ImodError::Io(err) => PyErr::from(err),
         ImodError::InvalidMagic | ImodError::CorruptData(_) => {
             pyo3::exceptions::PyValueError::new_err(e.to_string())
         }
     }
 }
 
-/// Map an I/O error to the closest Python exception type.
-fn io_err(err: std::io::Error) -> PyErr {
-    match err.kind() {
-        std::io::ErrorKind::NotFound => {
-            pyo3::exceptions::PyFileNotFoundError::new_err(err.to_string())
+/// Convert a collection length to the `i32` count stored in the model.
+fn count(len: usize, what: &str) -> PyResult<i32> {
+    i32::try_from(len).map_err(|_| {
+        pyo3::exceptions::PyOverflowError::new_err(format!(
+            "{what} count {len} does not fit in i32"
+        ))
+    })
+}
+
+fn stale(what: &str) -> PyErr {
+    pyo3::exceptions::PyIndexError::new_err(format!(
+        "{what} handle is no longer valid (the element was removed)"
+    ))
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Shared state
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// The model plus the identifiers handed out for its elements.
+#[derive(Debug)]
+struct Inner {
+    model: Imod,
+    ids: Ids,
+}
+
+/// Identity bookkeeping running parallel to the model's vectors.
+///
+/// Python handles cache a positional index.  Without a second check, removing
+/// an earlier element makes a stale handle silently read and write whatever
+/// moved into its slot.  Pairing every index with a unique id lets a handle
+/// detect that and either re-resolve or raise.
+#[derive(Debug, Default)]
+struct Ids {
+    next: u64,
+    objects: Vec<u64>,
+    contours: Vec<Vec<u64>>,
+    meshes: Vec<Vec<u64>>,
+}
+
+impl Ids {
+    fn from_model(model: &Imod) -> Self {
+        let mut ids = Ids::default();
+        for obj in &model.obj {
+            let object_id = ids.fresh();
+            ids.objects.push(object_id);
+            let contours: Vec<u64> = (0..obj.cont.len()).map(|_| ids.fresh()).collect();
+            let meshes: Vec<u64> = (0..obj.mesh.len()).map(|_| ids.fresh()).collect();
+            ids.contours.push(contours);
+            ids.meshes.push(meshes);
         }
-        std::io::ErrorKind::PermissionDenied => {
-            pyo3::exceptions::PyPermissionError::new_err(err.to_string())
-        }
-        _ => pyo3::exceptions::PyOSError::new_err(err.to_string()),
+        ids
     }
+
+    fn fresh(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+}
+
+/// Locate the element a handle refers to.
+///
+/// The cached index is only a hint: when it no longer holds the handle's id
+/// the element has moved, so fall back to a search.  `None` means the element
+/// itself is gone.
+fn resolve(ids: &[u64], hint: usize, id: u64) -> Option<usize> {
+    if ids.get(hint) == Some(&id) {
+        Some(hint)
+    } else {
+        ids.iter().position(|&candidate| candidate == id)
+    }
+}
+
+fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    inner.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -47,6 +111,23 @@ fn points_to_numpy<'py>(py: Python<'py>, pts: &[Ipoint]) -> Bound<'py, numpy::Py
     arr1.reshape([pts.len(), 3]).expect("shape (N, 3)")
 }
 
+/// Convert an (N, 3) float32 array into model points.
+fn numpy_to_points(arr: &PyReadonlyArray2<'_, f32>) -> PyResult<Vec<Ipoint>> {
+    let view = arr.as_array();
+    if view.shape()[1] != 3 {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "expected array of shape (N, 3)",
+        ));
+    }
+    Ok((0..view.shape()[0])
+        .map(|i| Ipoint {
+            x: view[[i, 0]],
+            y: view[[i, 1]],
+            z: view[[i, 2]],
+        })
+        .collect())
+}
+
 // ─── Model ───────────────────────────────────────────────────────────────────
 
 /// An IMOD model — the root container for objects, views, and metadata.
@@ -57,136 +138,151 @@ fn points_to_numpy<'py>(py: Python<'py>, pts: &[Ipoint]) -> Bound<'py, numpy::Py
 /// model.save("output.mod")
 /// ```
 #[pyclass(name = "Model")]
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct PyModel {
-    pub inner: Arc<Mutex<Imod>>,
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl PyModel {
+    fn from_model(model: Imod) -> Self {
+        let ids = Ids::from_model(&model);
+        PyModel {
+            inner: Arc::new(Mutex::new(Inner { model, ids })),
+        }
+    }
+
+    fn guard(&self) -> MutexGuard<'_, Inner> {
+        lock(&self.inner)
+    }
 }
 
 #[pymethods]
 impl PyModel {
     #[new]
     fn new() -> Self {
-        PyModel {
-            inner: Arc::new(Mutex::new(Imod::default())),
-        }
+        PyModel::from_model(Imod::default())
     }
 
     /// Load a model from a file (auto-detects binary vs ASCII).
     #[staticmethod]
     fn load(path: &str) -> PyResult<Self> {
         let imod = crate::Imod::load(path).map_err(imod_err)?;
-        Ok(PyModel {
-            inner: Arc::new(Mutex::new(imod)),
-        })
+        Ok(PyModel::from_model(imod))
     }
 
     /// Save to a file (binary unless path ends with .txt/.ascii).
     fn save(&self, path: &str) -> PyResult<()> {
-        let guard = self.inner.lock().unwrap();
-        guard.save(path).map_err(imod_err)
+        self.guard().model.save(path).map_err(imod_err)
     }
 
     /// Write all contour points to a text file.
     fn save_points(&self, path: &str) -> PyResult<()> {
-        let guard = self.inner.lock().unwrap();
-        guard.save_points(path).map_err(io_err)
+        self.guard().model.save_points(path)?;
+        Ok(())
     }
 
     // ── Properties ──
 
     #[getter]
-    fn name(&self) -> PyResult<String> {
-        Ok(self.inner.lock().unwrap().name.clone())
+    fn name(&self) -> String {
+        self.guard().model.name.clone()
     }
     #[setter]
-    fn set_name(&self, val: String) -> PyResult<()> {
-        self.inner.lock().unwrap().name = val;
-        Ok(())
+    fn set_name(&self, val: String) {
+        self.guard().model.name = val;
     }
 
     #[getter]
-    fn image_size(&self) -> PyResult<(i32, i32, i32)> {
-        let g = self.inner.lock().unwrap();
-        Ok((g.xmax, g.ymax, g.zmax))
+    fn image_size(&self) -> (i32, i32, i32) {
+        let g = self.guard();
+        (g.model.xmax, g.model.ymax, g.model.zmax)
     }
     #[setter]
-    fn set_image_size(&self, val: (i32, i32, i32)) -> PyResult<()> {
-        let mut g = self.inner.lock().unwrap();
-        g.xmax = val.0;
-        g.ymax = val.1;
-        g.zmax = val.2;
-        Ok(())
+    fn set_image_size(&self, val: (i32, i32, i32)) {
+        let mut g = self.guard();
+        g.model.xmax = val.0;
+        g.model.ymax = val.1;
+        g.model.zmax = val.2;
     }
 
     #[getter]
-    fn pixel_size(&self) -> PyResult<f32> {
-        Ok(self.inner.lock().unwrap().pixsize)
+    fn pixel_size(&self) -> f32 {
+        self.guard().model.pixsize
     }
     #[setter]
-    fn set_pixel_size(&self, val: f32) -> PyResult<()> {
-        self.inner.lock().unwrap().pixsize = val;
-        Ok(())
+    fn set_pixel_size(&self, val: f32) {
+        self.guard().model.pixsize = val;
     }
 
     #[getter]
-    fn objects(&self) -> PyResult<Vec<PyObject>> {
-        let g = self.inner.lock().unwrap();
-        Ok((0..g.obj.len())
+    fn objects(&self) -> Vec<PyObject> {
+        let g = self.guard();
+        (0..g.ids.objects.len())
             .map(|i| PyObject {
-                model: self.inner.clone(),
+                shared: self.inner.clone(),
                 index: i,
+                id: g.ids.objects[i],
             })
-            .collect())
+            .collect()
     }
 
     /// Number of objects.
-    fn __len__(&self) -> PyResult<usize> {
-        Ok(self.inner.lock().unwrap().obj.len())
+    fn __len__(&self) -> usize {
+        self.guard().model.obj.len()
     }
 
     /// Add a new empty object.
     fn add_object(&self) -> PyResult<PyObject> {
-        let mut g = self.inner.lock().unwrap();
-        g.obj.push(Iobj::default());
-        g.objsize = g.obj.len() as i32;
-        let index = g.obj.len() - 1;
+        let mut g = self.guard();
+        let id = g.ids.fresh();
+        g.model.obj.push(Iobj::default());
+        g.model.objsize = count(g.model.obj.len(), "object")?;
+        g.ids.objects.push(id);
+        g.ids.contours.push(Vec::new());
+        g.ids.meshes.push(Vec::new());
+        let index = g.ids.objects.len() - 1;
         Ok(PyObject {
-            model: self.inner.clone(),
+            shared: self.inner.clone(),
             index,
+            id,
         })
     }
 
     /// Remove an object by index.
     fn remove_object(&self, index: usize) -> PyResult<()> {
-        let mut g = self.inner.lock().unwrap();
-        if index >= g.obj.len() {
+        let mut g = self.guard();
+        if index >= g.model.obj.len() {
             return Err(pyo3::exceptions::PyIndexError::new_err(format!(
                 "object index {index} out of range"
             )));
         }
-        g.obj.remove(index);
-        g.objsize = g.obj.len() as i32;
+        g.model.obj.remove(index);
+        g.model.objsize = count(g.model.obj.len(), "object")?;
+        g.ids.objects.remove(index);
+        g.ids.contours.remove(index);
+        g.ids.meshes.remove(index);
         Ok(())
     }
 
     /// Return all points as a single (N, 3) numpy array.
-    fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray2<f32>>> {
-        let g = self.inner.lock().unwrap();
+    fn points<'py>(&self, py: Python<'py>) -> Bound<'py, numpy::PyArray2<f32>> {
+        let g = self.guard();
         let all: Vec<Ipoint> = g
+            .model
             .obj
             .iter()
             .flat_map(|o| o.cont.iter().flat_map(|c| c.pts.iter().copied()))
             .collect();
-        Ok(points_to_numpy(py, &all))
+        points_to_numpy(py, &all)
     }
 
-    fn __repr__(&self) -> PyResult<String> {
-        let g = self.inner.lock().unwrap();
-        Ok(format!(
+    fn __repr__(&self) -> String {
+        let g = self.guard();
+        format!(
             "Model(name={:?}, objects={})",
-            g.name,
-            g.obj.len()
-        ))
+            g.model.name,
+            g.model.obj.len()
+        )
     }
 }
 
@@ -194,26 +290,19 @@ impl PyModel {
 
 /// A model object with contours, meshes, colour, and material properties.
 #[pyclass(name = "Object")]
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct PyObject {
-    model: Arc<Mutex<Imod>>,
+    shared: Arc<Mutex<Inner>>,
     index: usize,
+    id: u64,
 }
 
 impl PyObject {
-    /// Lock the model and check that this handle's object still exists.
-    ///
-    /// Handles are positional: removing an object invalidates the handles
-    /// of every object that followed it.
-    fn guard(&self) -> PyResult<std::sync::MutexGuard<'_, Imod>> {
-        let guard = self.model.lock().unwrap();
-        if self.index >= guard.obj.len() {
-            return Err(pyo3::exceptions::PyIndexError::new_err(format!(
-                "object index {} is no longer valid (model was modified)",
-                self.index
-            )));
-        }
-        Ok(guard)
+    /// Lock the model and resolve this handle to its current object index.
+    fn locate(&self) -> PyResult<(MutexGuard<'_, Inner>, usize)> {
+        let g = lock(&self.shared);
+        let index = resolve(&g.ids.objects, self.index, self.id).ok_or_else(|| stale("object"))?;
+        Ok((g, index))
     }
 }
 
@@ -221,24 +310,26 @@ impl PyObject {
 impl PyObject {
     #[getter]
     fn name(&self) -> PyResult<String> {
-        Ok(self.guard()?.obj[self.index].name.clone())
+        let (g, i) = self.locate()?;
+        Ok(g.model.obj[i].name.clone())
     }
     #[setter]
     fn set_name(&self, val: String) -> PyResult<()> {
-        self.guard()?.obj[self.index].name = val;
+        let (mut g, i) = self.locate()?;
+        g.model.obj[i].name = val;
         Ok(())
     }
 
     #[getter]
     fn color(&self) -> PyResult<(f32, f32, f32)> {
-        let g = self.guard()?;
-        let o = &g.obj[self.index];
+        let (g, i) = self.locate()?;
+        let o = &g.model.obj[i];
         Ok((o.red, o.green, o.blue))
     }
     #[setter]
     fn set_color(&self, val: (f32, f32, f32)) -> PyResult<()> {
-        let mut m = self.guard()?;
-        let o = &mut m.obj[self.index];
+        let (mut g, i) = self.locate()?;
+        let o = &mut g.model.obj[i];
         o.red = val.0;
         o.green = val.1;
         o.blue = val.2;
@@ -247,88 +338,104 @@ impl PyObject {
 
     #[getter]
     fn flags(&self) -> PyResult<u32> {
-        Ok(self.guard()?.obj[self.index].flags)
+        let (g, i) = self.locate()?;
+        Ok(g.model.obj[i].flags)
     }
     #[setter]
     fn set_flags(&self, val: u32) -> PyResult<()> {
-        self.guard()?.obj[self.index].flags = val;
+        let (mut g, i) = self.locate()?;
+        g.model.obj[i].flags = val;
         Ok(())
     }
 
     #[getter]
     fn contours(&self) -> PyResult<Vec<PyContour>> {
-        let g = self.guard()?;
-        let obj = &g.obj[self.index];
-        Ok((0..obj.cont.len())
+        let (g, oi) = self.locate()?;
+        Ok((0..g.ids.contours[oi].len())
             .map(|ci| PyContour {
-                model: self.model.clone(),
-                obj_index: self.index,
+                shared: self.shared.clone(),
+                obj_index: oi,
+                obj_id: self.id,
                 index: ci,
+                id: g.ids.contours[oi][ci],
             })
             .collect())
     }
 
     #[getter]
     fn meshes(&self) -> PyResult<Vec<PyMesh>> {
-        let g = self.guard()?;
-        let obj = &g.obj[self.index];
-        Ok((0..obj.mesh.len())
+        let (g, oi) = self.locate()?;
+        Ok((0..g.ids.meshes[oi].len())
             .map(|mi| PyMesh {
-                model: self.model.clone(),
-                obj_index: self.index,
+                shared: self.shared.clone(),
+                obj_index: oi,
+                obj_id: self.id,
                 index: mi,
+                id: g.ids.meshes[oi][mi],
             })
             .collect())
     }
 
     fn __len__(&self) -> PyResult<usize> {
-        Ok(self.guard()?.obj[self.index].cont.len())
+        let (g, i) = self.locate()?;
+        Ok(g.model.obj[i].cont.len())
     }
 
     /// Add a new empty contour.
     fn add_contour(&self) -> PyResult<PyContour> {
-        let mut g = self.guard()?;
-        g.obj[self.index].cont.push(Icont::default());
-        g.obj[self.index].contsize = g.obj[self.index].cont.len() as i32;
-        let ci = g.obj[self.index].cont.len() - 1;
+        let (mut g, oi) = self.locate()?;
+        let id = g.ids.fresh();
+        let obj = &mut g.model.obj[oi];
+        obj.cont.push(Icont::default());
+        obj.contsize = count(obj.cont.len(), "contour")?;
+        let ci = obj.cont.len() - 1;
+        g.ids.contours[oi].push(id);
         Ok(PyContour {
-            model: self.model.clone(),
-            obj_index: self.index,
+            shared: self.shared.clone(),
+            obj_index: oi,
+            obj_id: self.id,
             index: ci,
+            id,
         })
     }
 
     /// Remove a contour by index.
     fn remove_contour(&self, ci: usize) -> PyResult<()> {
-        let mut g = self.guard()?;
-        let obj = &mut g.obj[self.index];
+        let (mut g, oi) = self.locate()?;
+        let obj = &mut g.model.obj[oi];
         if ci >= obj.cont.len() {
             return Err(pyo3::exceptions::PyIndexError::new_err(format!(
                 "contour index {ci} out of range"
             )));
         }
         obj.cont.remove(ci);
-        obj.contsize = obj.cont.len() as i32;
+        obj.contsize = count(obj.cont.len(), "contour")?;
+        g.ids.contours[oi].remove(ci);
         Ok(())
     }
 
     /// Add a new empty mesh.
     fn add_mesh(&self) -> PyResult<PyMesh> {
-        let mut g = self.guard()?;
-        g.obj[self.index].mesh.push(Imesh::default());
-        g.obj[self.index].meshsize = g.obj[self.index].mesh.len() as i32;
-        let mi = g.obj[self.index].mesh.len() - 1;
+        let (mut g, oi) = self.locate()?;
+        let id = g.ids.fresh();
+        let obj = &mut g.model.obj[oi];
+        obj.mesh.push(Imesh::default());
+        obj.meshsize = count(obj.mesh.len(), "mesh")?;
+        let mi = obj.mesh.len() - 1;
+        g.ids.meshes[oi].push(id);
         Ok(PyMesh {
-            model: self.model.clone(),
-            obj_index: self.index,
+            shared: self.shared.clone(),
+            obj_index: oi,
+            obj_id: self.id,
             index: mi,
+            id,
         })
     }
 
     /// Return contour points as a single (N, 3) numpy array.
     fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray2<f32>>> {
-        let g = self.guard()?;
-        let all: Vec<Ipoint> = g.obj[self.index]
+        let (g, i) = self.locate()?;
+        let all: Vec<Ipoint> = g.model.obj[i]
             .cont
             .iter()
             .flat_map(|c| c.pts.iter().copied())
@@ -337,8 +444,8 @@ impl PyObject {
     }
 
     fn __repr__(&self) -> PyResult<String> {
-        let g = self.guard()?;
-        let o = &g.obj[self.index];
+        let (g, i) = self.locate()?;
+        let o = &g.model.obj[i];
         Ok(format!(
             "Object(name={:?}, contours={}, meshes={})",
             o.name,
@@ -352,28 +459,29 @@ impl PyObject {
 
 /// A contour — a series of 3-D points with optional surface/time metadata.
 #[pyclass(name = "Contour")]
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct PyContour {
-    model: Arc<Mutex<Imod>>,
+    shared: Arc<Mutex<Inner>>,
     obj_index: usize,
+    obj_id: u64,
     index: usize,
+    id: u64,
 }
 
 impl PyContour {
-    /// Lock the model and check that this handle's contour still exists.
-    fn guard(&self) -> PyResult<std::sync::MutexGuard<'_, Imod>> {
-        let guard = self.model.lock().unwrap();
-        let valid = guard
-            .obj
-            .get(self.obj_index)
-            .is_some_and(|obj| self.index < obj.cont.len());
-        if !valid {
-            return Err(pyo3::exceptions::PyIndexError::new_err(format!(
-                "contour index {} is no longer valid (model was modified)",
-                self.index
-            )));
-        }
-        Ok(guard)
+    /// Lock the model and resolve this handle to its current object and
+    /// contour indices.
+    fn locate(&self) -> PyResult<(MutexGuard<'_, Inner>, usize, usize)> {
+        let g = lock(&self.shared);
+        let oi =
+            resolve(&g.ids.objects, self.obj_index, self.obj_id).ok_or_else(|| stale("object"))?;
+        let ci = g
+            .ids
+            .contours
+            .get(oi)
+            .and_then(|ids| resolve(ids, self.index, self.id))
+            .ok_or_else(|| stale("contour"))?;
+        Ok((g, oi, ci))
     }
 }
 
@@ -381,74 +489,68 @@ impl PyContour {
 impl PyContour {
     #[getter]
     fn points<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray2<f32>>> {
-        let g = self.guard()?;
-        let pts = &g.obj[self.obj_index].cont[self.index].pts;
-        Ok(points_to_numpy(py, pts))
+        let (g, oi, ci) = self.locate()?;
+        Ok(points_to_numpy(py, &g.model.obj[oi].cont[ci].pts))
     }
 
     #[setter]
-    fn set_points(&self, arr: PyReadonlyArray2<f32>) -> PyResult<()> {
-        let view = arr.as_array();
-        let shape = view.shape();
-        if shape.len() != 2 || shape[1] != 3 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "expected array of shape (N, 3)",
-            ));
-        }
-        let n = shape[0];
-        let pts: Vec<Ipoint> = (0..n)
-            .map(|i| Ipoint {
-                x: view[[i, 0]],
-                y: view[[i, 1]],
-                z: view[[i, 2]],
-            })
-            .collect();
-        let mut g = self.guard()?;
-        let cont = &mut g.obj[self.obj_index].cont[self.index];
-        let psize = pts.len() as i32;
+    fn set_points(&self, arr: PyReadonlyArray2<'_, f32>) -> PyResult<()> {
+        let pts = numpy_to_points(&arr)?;
+        let (mut g, oi, ci) = self.locate()?;
+        let cont = &mut g.model.obj[oi].cont[ci];
+        cont.psize = count(pts.len(), "contour point")?;
         cont.pts = pts;
-        cont.psize = psize;
+        // Per-point sizes describe the old points; the writer would emit a
+        // chunk that no longer matches the point count.
+        cont.sizes = None;
         Ok(())
     }
 
     #[getter]
     fn psize(&self) -> PyResult<i32> {
-        Ok(self.guard()?.obj[self.obj_index].cont[self.index].psize)
+        let (g, oi, ci) = self.locate()?;
+        Ok(g.model.obj[oi].cont[ci].psize)
     }
 
     #[getter]
     fn surface(&self) -> PyResult<i32> {
-        Ok(self.guard()?.obj[self.obj_index].cont[self.index].surf)
+        let (g, oi, ci) = self.locate()?;
+        Ok(g.model.obj[oi].cont[ci].surf)
     }
     #[setter]
     fn set_surface(&self, val: i32) -> PyResult<()> {
-        self.guard()?.obj[self.obj_index].cont[self.index].surf = val;
+        let (mut g, oi, ci) = self.locate()?;
+        g.model.obj[oi].cont[ci].surf = val;
         Ok(())
     }
 
     #[getter]
     fn time(&self) -> PyResult<i32> {
-        Ok(self.guard()?.obj[self.obj_index].cont[self.index].time)
+        let (g, oi, ci) = self.locate()?;
+        Ok(g.model.obj[oi].cont[ci].time)
     }
     #[setter]
     fn set_time(&self, val: i32) -> PyResult<()> {
-        self.guard()?.obj[self.obj_index].cont[self.index].time = val;
+        let (mut g, oi, ci) = self.locate()?;
+        g.model.obj[oi].cont[ci].time = val;
         Ok(())
     }
 
     #[getter]
     fn flags(&self) -> PyResult<u32> {
-        Ok(self.guard()?.obj[self.obj_index].cont[self.index].flags)
+        let (g, oi, ci) = self.locate()?;
+        Ok(g.model.obj[oi].cont[ci].flags)
     }
     #[setter]
     fn set_flags(&self, val: u32) -> PyResult<()> {
-        self.guard()?.obj[self.obj_index].cont[self.index].flags = val;
+        let (mut g, oi, ci) = self.locate()?;
+        g.model.obj[oi].cont[ci].flags = val;
         Ok(())
     }
 
     fn __repr__(&self) -> PyResult<String> {
-        let g = self.guard()?;
-        let c = &g.obj[self.obj_index].cont[self.index];
+        let (g, oi, ci) = self.locate()?;
+        let c = &g.model.obj[oi].cont[ci];
         Ok(format!("Contour(points={}, surface={})", c.psize, c.surf))
     }
 }
@@ -457,28 +559,29 @@ impl PyContour {
 
 /// A mesh with vertices and an index list.
 #[pyclass(name = "Mesh")]
-#[derive(Clone)]
+#[derive(Debug)]
 pub struct PyMesh {
-    model: Arc<Mutex<Imod>>,
+    shared: Arc<Mutex<Inner>>,
     obj_index: usize,
+    obj_id: u64,
     index: usize,
+    id: u64,
 }
 
 impl PyMesh {
-    /// Lock the model and check that this handle's mesh still exists.
-    fn guard(&self) -> PyResult<std::sync::MutexGuard<'_, Imod>> {
-        let guard = self.model.lock().unwrap();
-        let valid = guard
-            .obj
-            .get(self.obj_index)
-            .is_some_and(|obj| self.index < obj.mesh.len());
-        if !valid {
-            return Err(pyo3::exceptions::PyIndexError::new_err(format!(
-                "mesh index {} is no longer valid (model was modified)",
-                self.index
-            )));
-        }
-        Ok(guard)
+    /// Lock the model and resolve this handle to its current object and mesh
+    /// indices.
+    fn locate(&self) -> PyResult<(MutexGuard<'_, Inner>, usize, usize)> {
+        let g = lock(&self.shared);
+        let oi =
+            resolve(&g.ids.objects, self.obj_index, self.obj_id).ok_or_else(|| stale("object"))?;
+        let mi = g
+            .ids
+            .meshes
+            .get(oi)
+            .and_then(|ids| resolve(ids, self.index, self.id))
+            .ok_or_else(|| stale("mesh"))?;
+        Ok((g, oi, mi))
     }
 }
 
@@ -486,53 +589,37 @@ impl PyMesh {
 impl PyMesh {
     #[getter]
     fn vertices<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, numpy::PyArray2<f32>>> {
-        let g = self.guard()?;
-        let pts = &g.obj[self.obj_index].mesh[self.index].vert;
-        Ok(points_to_numpy(py, pts))
+        let (g, oi, mi) = self.locate()?;
+        Ok(points_to_numpy(py, &g.model.obj[oi].mesh[mi].vert))
     }
 
     #[setter]
-    fn set_vertices(&self, arr: PyReadonlyArray2<f32>) -> PyResult<()> {
-        let view = arr.as_array();
-        let shape = view.shape();
-        if shape.len() != 2 || shape[1] != 3 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "expected array of shape (N, 3)",
-            ));
-        }
-        let n = shape[0];
-        let verts: Vec<Ipoint> = (0..n)
-            .map(|i| Ipoint {
-                x: view[[i, 0]],
-                y: view[[i, 1]],
-                z: view[[i, 2]],
-            })
-            .collect();
-        let mut g = self.guard()?;
-        let m = &mut g.obj[self.obj_index].mesh[self.index];
-        let vsize = verts.len() as i32;
+    fn set_vertices(&self, arr: PyReadonlyArray2<'_, f32>) -> PyResult<()> {
+        let verts = numpy_to_points(&arr)?;
+        let (mut g, oi, mi) = self.locate()?;
+        let m = &mut g.model.obj[oi].mesh[mi];
+        m.vsize = count(verts.len(), "mesh vertex")?;
         m.vert = verts;
-        m.vsize = vsize;
         Ok(())
     }
 
     #[getter]
     fn indices(&self) -> PyResult<Vec<i32>> {
-        Ok(self.guard()?.obj[self.obj_index].mesh[self.index].list.clone())
+        let (g, oi, mi) = self.locate()?;
+        Ok(g.model.obj[oi].mesh[mi].list.clone())
     }
     #[setter]
     fn set_indices(&self, val: Vec<i32>) -> PyResult<()> {
-        let mut g = self.guard()?;
-        let m = &mut g.obj[self.obj_index].mesh[self.index];
-        let lsize = val.len() as i32;
+        let (mut g, oi, mi) = self.locate()?;
+        let m = &mut g.model.obj[oi].mesh[mi];
+        m.lsize = count(val.len(), "mesh index")?;
         m.list = val;
-        m.lsize = lsize;
         Ok(())
     }
 
     fn __repr__(&self) -> PyResult<String> {
-        let g = self.guard()?;
-        let m = &g.obj[self.obj_index].mesh[self.index];
+        let (g, oi, mi) = self.locate()?;
+        let m = &g.model.obj[oi].mesh[mi];
         Ok(format!("Mesh(vertices={}, indices={})", m.vsize, m.lsize))
     }
 }

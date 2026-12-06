@@ -80,7 +80,8 @@ class Contour:
     def points(self) -> _PointsArray:
         """(N, 3) float32 array of point coordinates.
 
-        Setting this replaces all points in the contour.
+        Setting this replaces all points in the contour and drops any
+        per-point size information, which no longer matches the new points.
         The array must have shape ``(N, 3)`` and dtype ``float32``.
 
         Example::
@@ -270,9 +271,9 @@ class Object:
         """Remove a contour by its index.
 
         .. warning::
-           Contour handles are positional.  Removing a contour invalidates
-           the handles of every contour that followed it; using such a
-           handle raises ``IndexError``.
+           Contour handles identify a specific contour.  They stay valid when
+           *other* contours are removed, and raise ``IndexError`` once the
+           contour they refer to is gone.
 
         Raises ``IndexError`` if the index is out of range."""
         ...
@@ -441,9 +442,9 @@ class Model:
         """Remove an object by its index.
 
         .. warning::
-           Object handles are positional.  Removing an object invalidates
-           the handles of every object that followed it; using such a
-           handle raises ``IndexError``.
+           Object handles identify a specific object.  They stay valid when
+           *other* objects are removed, and raise ``IndexError`` once the
+           object they refer to is gone.
 
         Raises ``IndexError`` if the index is out of range."""
         ...

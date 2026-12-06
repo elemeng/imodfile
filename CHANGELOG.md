@@ -2,6 +2,60 @@
 
 ## 0.3.0 — 2026-12-06
 
+### Fixed
+
+Binary format conformance with the IMOD specification:
+
+- The reference-image chunk is read and written as `MINX` (not `IMNX`) with the
+  documented 72-byte, six-point payload in `oscale, otrans, orot, cscale,
+  ctrans, crot` order.
+- General-storage chunks (`MOST`/`OBST`/`COST`/`MEST`) are a bare sequence of
+  12-byte records; the previous count prefix and record layout were wrong.
+- `CLIP`/`MCLP` headers are four single bytes and the plane count comes from the
+  chunk size, not from the stored `count`.
+- Slicer-angle records use a 32-byte label (`SLAN` is 60 bytes) and mesh skip
+  lists (`SKLI`) hold floats.
+- `VIEW` chunks are accounted for byte-exactly; a 4-byte chunk is read as the
+  current-view index only. The writer now emits the `MINX`, current-view, and
+  object-view payloads instead of dropping them.
+
+Reader and writer robustness:
+
+- Truncated files, negative counts, chunk-before-container (`CONT` without an
+  object, …) and out-of-range object/contour/mesh indices now return
+  `CorruptData` instead of panicking or reading out of bounds.
+- File-declared sizes can no longer drive an unbounded allocation.
+- Counts written to a file are derived from the vectors, so stale `*size`
+  fields no longer produce files that cannot be read back.
+- The writer no longer panics on empty clip-plane vectors or a negative
+  `objvsize`, and no longer writes an empty per-point size chunk.
+- The ASCII parser rejects negative or out-of-order indices, files that end
+  mid-block, and invalid numbers instead of panicking or fabricating geometry;
+  `resolution`/`threshold` no longer clobber the black/white levels and
+  `b&w_level` keeps negative values.
+
+Python bindings:
+
+- Object, contour, and mesh handles identify their element, so removing one
+  element no longer silently retargets a handle onto another.
+- Assigning `contour.points` clears per-point sizes that no longer match.
+- I/O errors use PyO3's `From<io::Error>` mapping and locks are poison-tolerant.
+
+CLI:
+
+- The model summary prints the contour index (not its point count), non-UTF-8
+  arguments are treated as paths, `--points` flushes before exiting, `--ascii`
+  writes to stdout, and usage errors (no arguments, unknown flags) exit with
+  status 2.
+
+Other:
+
+- `Imod::load` falls back to ASCII for files shorter than four bytes and
+  `save` matches `.txt`/`.ascii` case-insensitively.
+- `Istore` helpers `add_float` and `add_int` no longer share the same value
+  flags.
+- `ImodError` is `#[non_exhaustive]`.
+
 ### Changed
 
 - Upgraded PyO3 to 0.30 and rust-numpy to 0.30.

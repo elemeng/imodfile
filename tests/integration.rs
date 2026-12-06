@@ -1,7 +1,7 @@
 //! Integration tests for imodfile library.
 
-use std::io::Cursor;
 use imodfile::*;
+use std::io::Cursor;
 
 /// Helper: create a simple test model with one object, two contours, and one mesh.
 fn create_test_model() -> Imod {
@@ -9,9 +9,21 @@ fn create_test_model() -> Imod {
     let cont1 = Icont {
         psize: 3,
         pts: vec![
-            Ipoint { x: 0.0, y: 0.0, z: 0.0 },
-            Ipoint { x: 10.0, y: 0.0, z: 0.0 },
-            Ipoint { x: 0.0, y: 10.0, z: 0.0 },
+            Ipoint {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Ipoint {
+                x: 10.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Ipoint {
+                x: 0.0,
+                y: 10.0,
+                z: 0.0,
+            },
         ],
         surf: 0,
         ..Icont::default()
@@ -21,10 +33,26 @@ fn create_test_model() -> Imod {
     let cont2 = Icont {
         psize: 4,
         pts: vec![
-            Ipoint { x: 0.0, y: 0.0, z: 10.0 },
-            Ipoint { x: 20.0, y: 0.0, z: 10.0 },
-            Ipoint { x: 20.0, y: 20.0, z: 10.0 },
-            Ipoint { x: 0.0, y: 20.0, z: 10.0 },
+            Ipoint {
+                x: 0.0,
+                y: 0.0,
+                z: 10.0,
+            },
+            Ipoint {
+                x: 20.0,
+                y: 0.0,
+                z: 10.0,
+            },
+            Ipoint {
+                x: 20.0,
+                y: 20.0,
+                z: 10.0,
+            },
+            Ipoint {
+                x: 0.0,
+                y: 20.0,
+                z: 10.0,
+            },
         ],
         surf: 0,
         flags: 1,
@@ -37,10 +65,26 @@ fn create_test_model() -> Imod {
         vsize: 4,
         lsize: 5,
         vert: vec![
-            Ipoint { x: 0.0, y: 0.0, z: 0.0 },
-            Ipoint { x: 10.0, y: 0.0, z: 0.0 },
-            Ipoint { x: 10.0, y: 10.0, z: 0.0 },
-            Ipoint { x: 0.0, y: 10.0, z: 0.0 },
+            Ipoint {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Ipoint {
+                x: 10.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Ipoint {
+                x: 10.0,
+                y: 10.0,
+                z: 0.0,
+            },
+            Ipoint {
+                x: 0.0,
+                y: 10.0,
+                z: 0.0,
+            },
         ],
         list: vec![0, 1, 2, 3, -1], // IMOD_MESH_ENDPOLY = -1
         flag: 0,
@@ -120,7 +164,14 @@ fn test_binary_roundtrip() {
         for j in 0..obj.cont[i].psize as usize {
             let a = obj.cont[i].pts[j];
             let b = obj2.cont[i].pts[j];
-            assert!((a.x - b.x).abs() < 1e-5, "point {} cont {} x: {} != {}", j, i, a.x, b.x);
+            assert!(
+                (a.x - b.x).abs() < 1e-5,
+                "point {} cont {} x: {} != {}",
+                j,
+                i,
+                a.x,
+                b.x
+            );
             assert!((a.y - b.y).abs() < 1e-5);
             assert!((a.z - b.z).abs() < 1e-5);
         }
@@ -147,7 +198,12 @@ fn test_binary_roundtrip() {
     if !model.view.is_empty() {
         let v = &model.view[0];
         let v2 = &model2.view[0];
-        assert!((v.fovy - v2.fovy).abs() < 1e-5, "fovy: {} != {}", v.fovy, v2.fovy);
+        assert!(
+            (v.fovy - v2.fovy).abs() < 1e-5,
+            "fovy: {} != {}",
+            v.fovy,
+            v2.fovy
+        );
         assert!((v.rad - v2.rad).abs() < 1e-5, "rad");
         assert!((v.aspect - v2.aspect).abs() < 1e-5, "aspect");
         assert!((v.cnear - v2.cnear).abs() < 1e-5, "cnear");
@@ -176,9 +232,21 @@ fn test_view_roundtrip() {
         aspect: 1.33,
         cnear: 0.1,
         cfar: 1000.0,
-        rot: Ipoint { x: 10.0, y: 20.0, z: 30.0 },
-        trans: Ipoint { x: 1.0, y: 2.0, z: 3.0 },
-        scale: Ipoint { x: 0.5, y: 0.5, z: 1.0 },
+        rot: Ipoint {
+            x: 10.0,
+            y: 20.0,
+            z: 30.0,
+        },
+        trans: Ipoint {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        },
+        scale: Ipoint {
+            x: 0.5,
+            y: 0.5,
+            z: 1.0,
+        },
         world: 0x0010,
         label: "Front View".to_string(),
         lightx: 1.0,
@@ -192,8 +260,16 @@ fn test_view_roundtrip() {
     view1.clips = IclipPlanes {
         count: 1,
         flags: 1,
-        normal: vec![Ipoint { x: 0.0, y: 0.0, z: 1.0 }],
-        point: vec![Ipoint { x: 0.0, y: 0.0, z: 50.0 }],
+        normal: vec![Ipoint {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0,
+        }],
+        point: vec![Ipoint {
+            x: 0.0,
+            y: 0.0,
+            z: 50.0,
+        }],
         ..IclipPlanes::default()
     };
 
@@ -203,9 +279,21 @@ fn test_view_roundtrip() {
         aspect: 1.0,
         cnear: 1.0,
         cfar: 500.0,
-        rot: Ipoint { x: 90.0, y: 0.0, z: 0.0 },
-        trans: Ipoint { x: 0.0, y: 0.0, z: -10.0 },
-        scale: Ipoint { x: 1.0, y: 1.0, z: 1.0 },
+        rot: Ipoint {
+            x: 90.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        trans: Ipoint {
+            x: 0.0,
+            y: 0.0,
+            z: -10.0,
+        },
+        scale: Ipoint {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        },
         world: 0x0010,
         label: "Side View".to_string(),
         ..Iview::default()
@@ -257,9 +345,18 @@ fn test_view_roundtrip() {
     // Verify clip planes on first view
     assert_eq!(v.clips.count, v2.clips.count, "clips count");
     if v2.clips.count > 0 {
-        assert!((v.clips.normal[0].x - v2.clips.normal[0].x).abs() < 1e-5, "clip nx");
-        assert!((v.clips.normal[0].z - v2.clips.normal[0].z).abs() < 1e-5, "clip nz");
-        assert!((v.clips.point[0].z - v2.clips.point[0].z).abs() < 1e-5, "clip pz");
+        assert!(
+            (v.clips.normal[0].x - v2.clips.normal[0].x).abs() < 1e-5,
+            "clip nx"
+        );
+        assert!(
+            (v.clips.normal[0].z - v2.clips.normal[0].z).abs() < 1e-5,
+            "clip nz"
+        );
+        assert!(
+            (v.clips.point[0].z - v2.clips.point[0].z).abs() < 1e-5,
+            "clip pz"
+        );
     }
 
     // Second view (no clips)
@@ -359,8 +456,16 @@ fn test_model_with_labels() {
     let cont = Icont {
         psize: 2,
         pts: vec![
-            Ipoint { x: 0.0, y: 0.0, z: 0.0 },
-            Ipoint { x: 1.0, y: 1.0, z: 1.0 },
+            Ipoint {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Ipoint {
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
+            },
         ],
         label: Some(label),
         ..Icont::default()
@@ -398,9 +503,21 @@ fn test_model_with_point_sizes() {
     let cont = Icont {
         psize: 3,
         pts: vec![
-            Ipoint { x: 0.0, y: 0.0, z: 0.0 },
-            Ipoint { x: 1.0, y: 0.0, z: 0.0 },
-            Ipoint { x: 0.0, y: 1.0, z: 0.0 },
+            Ipoint {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Ipoint {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Ipoint {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
         ],
         sizes: Some(vec![1.5, 2.0, 0.5]),
         ..Icont::default()
@@ -436,7 +553,11 @@ fn test_model_with_point_sizes() {
 fn test_clip_planes() {
     let cont = Icont {
         psize: 1,
-        pts: vec![Ipoint { x: 10.0, y: 10.0, z: 10.0 }],
+        pts: vec![Ipoint {
+            x: 10.0,
+            y: 10.0,
+            z: 10.0,
+        }],
         ..Icont::default()
     };
 
@@ -450,8 +571,16 @@ fn test_clip_planes() {
     // Add a clip plane
     obj.clips.count = 1;
     obj.clips.flags = 1; // enabled
-    obj.clips.normal[0] = Ipoint { x: 0.0, y: 0.0, z: 1.0 };
-    obj.clips.point[0] = Ipoint { x: 0.0, y: 0.0, z: 50.0 };
+    obj.clips.normal[0] = Ipoint {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
+    obj.clips.point[0] = Ipoint {
+        x: 0.0,
+        y: 0.0,
+        z: 50.0,
+    };
 
     let model = Imod {
         objsize: 1,
@@ -504,7 +633,18 @@ fn test_binary_writer_raw_bytes() {
             contsize: 1,
             cont: vec![Icont {
                 psize: 2,
-                pts: vec![Ipoint { x: 1.0, y: 2.0, z: 3.0 }, Ipoint { x: 4.0, y: 5.0, z: 6.0 }],
+                pts: vec![
+                    Ipoint {
+                        x: 1.0,
+                        y: 2.0,
+                        z: 3.0,
+                    },
+                    Ipoint {
+                        x: 4.0,
+                        y: 5.0,
+                        z: 6.0,
+                    },
+                ],
                 ..Icont::default()
             }],
             ..Iobj::default()
@@ -528,20 +668,32 @@ fn test_binary_writer_raw_bytes() {
     assert_eq!(&buf[cont_tag_pos..cont_tag_pos + 4], b"CONT", "CONT tag");
 
     // Contour psize = 2 (big-endian)
-    let psize = i32::from_be_bytes([buf[cont_tag_pos + 4], buf[cont_tag_pos + 5],
-                                    buf[cont_tag_pos + 6], buf[cont_tag_pos + 7]]);
+    let psize = i32::from_be_bytes([
+        buf[cont_tag_pos + 4],
+        buf[cont_tag_pos + 5],
+        buf[cont_tag_pos + 6],
+        buf[cont_tag_pos + 7],
+    ]);
     assert_eq!(psize, 2, "contour psize");
 
     // First point
-    let x1 = f32::from_be_bytes([buf[cont_tag_pos + 20], buf[cont_tag_pos + 21],
-                                  buf[cont_tag_pos + 22], buf[cont_tag_pos + 23]]);
+    let x1 = f32::from_be_bytes([
+        buf[cont_tag_pos + 20],
+        buf[cont_tag_pos + 21],
+        buf[cont_tag_pos + 22],
+        buf[cont_tag_pos + 23],
+    ]);
     assert!((x1 - 1.0).abs() < 1e-5, "first x = {}", x1);
 
     // IMAT chunk tag
     let imat_tag_pos = cont_tag_pos + 4 + 16 + 24; // CONT tag + header(16) + points(24)
     assert_eq!(&buf[imat_tag_pos..imat_tag_pos + 4], b"IMAT", "IMAT tag");
-    let imat_size = i32::from_be_bytes([buf[imat_tag_pos + 4], buf[imat_tag_pos + 5],
-                                        buf[imat_tag_pos + 6], buf[imat_tag_pos + 7]]);
+    let imat_size = i32::from_be_bytes([
+        buf[imat_tag_pos + 4],
+        buf[imat_tag_pos + 5],
+        buf[imat_tag_pos + 6],
+        buf[imat_tag_pos + 7],
+    ]);
     assert_eq!(imat_size, 16, "IMAT size");
 
     // IEOF marker
@@ -562,8 +714,43 @@ fn test_ascii_writer_format() {
             green: 0.5,
             blue: 0.0,
             cont: vec![
-                Icont { psize: 2, pts: vec![Ipoint { x: 0.0, y: 0.0, z: 0.0 }, Ipoint { x: 1.0, y: 0.0, z: 0.0 }], ..Icont::default() },
-                Icont { psize: 3, pts: vec![Ipoint { x: 0.0, y: 0.0, z: 1.0 }, Ipoint { x: 1.0, y: 0.0, z: 1.0 }, Ipoint { x: 0.0, y: 1.0, z: 1.0 }], ..Icont::default() },
+                Icont {
+                    psize: 2,
+                    pts: vec![
+                        Ipoint {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        Ipoint {
+                            x: 1.0,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                    ],
+                    ..Icont::default()
+                },
+                Icont {
+                    psize: 3,
+                    pts: vec![
+                        Ipoint {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 1.0,
+                        },
+                        Ipoint {
+                            x: 1.0,
+                            y: 0.0,
+                            z: 1.0,
+                        },
+                        Ipoint {
+                            x: 0.0,
+                            y: 1.0,
+                            z: 1.0,
+                        },
+                    ],
+                    ..Icont::default()
+                },
             ],
             ..Iobj::default()
         }],
@@ -574,7 +761,10 @@ fn test_ascii_writer_format() {
     write_ascii(&mut buf, &model).expect("write_ascii");
 
     let text = String::from_utf8(buf).expect("valid UTF-8");
-    assert!(text.starts_with("# imod ascii file version 2.0\n"), "ASCII header");
+    assert!(
+        text.starts_with("# imod ascii file version 2.0\n"),
+        "ASCII header"
+    );
     assert!(text.contains("imod 1\n"), "object count");
     assert!(text.contains("max 100 200 50\n"), "dimensions");
     assert!(text.contains("object 0 2 0\n"), "object header");
@@ -590,8 +780,10 @@ fn test_ascii_writer_format() {
 #[test]
 fn test_real_file_roundtrip() {
     // Read the real test file, write it back, re-read, and compare structures
-    let original = read_binary(&mut Cursor::new(&std::fs::read("tests/test_001.mod").unwrap()))
-        .expect("read real file");
+    let original = read_binary(&mut Cursor::new(
+        &std::fs::read("tests/test_001.mod").unwrap(),
+    ))
+    .expect("read real file");
 
     let mut buf = Vec::new();
     write_binary(&mut Cursor::new(&mut buf), &original).expect("write real file");
@@ -659,9 +851,21 @@ fn test_write_then_read_identical_model() {
     obj2.cont.push(Icont {
         psize: 3,
         pts: vec![
-            Ipoint { x: 100.0, y: 200.0, z: 300.0 },
-            Ipoint { x: 400.0, y: 500.0, z: 600.0 },
-            Ipoint { x: 700.0, y: 800.0, z: 900.0 },
+            Ipoint {
+                x: 100.0,
+                y: 200.0,
+                z: 300.0,
+            },
+            Ipoint {
+                x: 400.0,
+                y: 500.0,
+                z: 600.0,
+            },
+            Ipoint {
+                x: 700.0,
+                y: 800.0,
+                z: 900.0,
+            },
         ],
         ..Icont::default()
     });
@@ -680,6 +884,167 @@ fn test_write_then_read_identical_model() {
     assert_eq!(model2.obj[2].cont[0].psize, 3);
     assert!((model2.obj[2].cont[0].pts[2].z - 900.0).abs() < 1e-5);
     assert!((model2.obj[2].green - 1.0).abs() < 1e-5);
+}
+
+#[test]
+fn test_truncated_file_is_error() {
+    let data = std::fs::read("tests/test_001.mod").expect("read test file");
+    for cut in [data.len() / 2, data.len() - 5] {
+        let err = read_binary(&mut Cursor::new(&data[..cut]))
+            .expect_err("a truncated file must not parse");
+        assert!(matches!(err, ImodError::CorruptData(_)), "got {err:?}");
+    }
+}
+
+#[test]
+fn test_contour_chunk_without_object_is_error() {
+    let mut buf = Vec::new();
+    write_binary(&mut Cursor::new(&mut buf), &Imod::default()).expect("write");
+    assert_eq!(&buf[buf.len() - 4..], b"IEOF", "trailing IEOF");
+
+    // Splice a contour chunk in front of the end marker.
+    buf.truncate(buf.len() - 4);
+    buf.extend_from_slice(b"CONT");
+    buf.extend_from_slice(&2i32.to_be_bytes());
+    buf.extend_from_slice(&0u32.to_be_bytes());
+    buf.extend_from_slice(&0i32.to_be_bytes());
+    buf.extend_from_slice(&0i32.to_be_bytes());
+    buf.extend_from_slice(&[0u8; 24]);
+    buf.extend_from_slice(b"IEOF");
+
+    let err = read_binary(&mut Cursor::new(&buf)).expect_err("CONT without object must fail");
+    assert!(matches!(err, ImodError::CorruptData(_)), "got {err:?}");
+}
+
+#[test]
+fn test_negative_contour_point_count_is_error() {
+    let model = Imod {
+        objsize: 1,
+        obj: vec![Iobj {
+            contsize: 1,
+            cont: vec![Icont {
+                psize: 2,
+                pts: vec![Ipoint::default(); 2],
+                ..Icont::default()
+            }],
+            ..Iobj::default()
+        }],
+        ..Imod::default()
+    };
+
+    let mut buf = Vec::new();
+    write_binary(&mut Cursor::new(&mut buf), &model).expect("write");
+    let pos = buf
+        .windows(4)
+        .position(|w| w == b"CONT")
+        .expect("CONT chunk");
+    buf[pos + 4..pos + 8].copy_from_slice(&(-1i32).to_be_bytes());
+
+    let err = read_binary(&mut Cursor::new(&buf)).expect_err("negative psize must fail");
+    assert!(matches!(err, ImodError::CorruptData(_)), "got {err:?}");
+}
+
+#[test]
+fn test_writer_derives_counts_from_vectors() {
+    // The cached *size fields are stale; the file must still be readable.
+    let model = Imod {
+        objsize: 0,
+        obj: vec![Iobj {
+            contsize: 0,
+            meshsize: 0,
+            cont: vec![Icont {
+                psize: 0,
+                pts: vec![Ipoint {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                }],
+                ..Icont::default()
+            }],
+            mesh: vec![Imesh {
+                vsize: 0,
+                lsize: 0,
+                vert: vec![Ipoint::default(); 3],
+                list: vec![0, 1, 2],
+                ..Imesh::default()
+            }],
+            ..Iobj::default()
+        }],
+        ..Imod::default()
+    };
+
+    let mut buf = Vec::new();
+    write_binary(&mut Cursor::new(&mut buf), &model).expect("write");
+    let model2 = read_binary(&mut Cursor::new(&buf)).expect("read");
+
+    assert_eq!(model2.objsize, 1);
+    assert_eq!(model2.obj[0].contsize, 1);
+    assert_eq!(model2.obj[0].cont[0].psize, 1);
+    assert_eq!(model2.obj[0].meshsize, 1);
+    assert_eq!(model2.obj[0].mesh[0].vsize, 3);
+    assert_eq!(model2.obj[0].mesh[0].lsize, 3);
+}
+
+#[test]
+fn test_thickness_mesh_roundtrip() {
+    use imodfile::model::IMOD_MESHFLAG_THICKNESS;
+
+    let obj = Iobj {
+        name: "thick".to_string(),
+        meshsize: 1,
+        mesh: vec![
+            Imesh {
+                vsize: 3,
+                lsize: 3,
+                vert: vec![Ipoint::default(); 3],
+                list: vec![0, 1, 2],
+                ..Imesh::default()
+            },
+            Imesh {
+                flag: IMOD_MESHFLAG_THICKNESS,
+                vsize: 2,
+                lsize: 2,
+                vert: vec![Ipoint::default(); 2],
+                list: vec![0, 1],
+                ..Imesh::default()
+            },
+        ],
+        ..Iobj::default()
+    };
+
+    let model = Imod {
+        objsize: 1,
+        obj: vec![obj],
+        ..Imod::default()
+    };
+
+    let mut buf = Vec::new();
+    write_binary(&mut Cursor::new(&mut buf), &model).expect("write");
+    let model2 = read_binary(&mut Cursor::new(&buf)).expect("read");
+
+    let obj2 = &model2.obj[0];
+    assert_eq!(obj2.mesh.len(), 2, "both meshes survive");
+    assert_eq!(obj2.meshsize, 1, "thickness mesh is not counted");
+    assert_eq!(obj2.mesh[1].flag, IMOD_MESHFLAG_THICKNESS);
+    assert_eq!(obj2.mesh[1].list, vec![0, 1]);
+}
+
+#[test]
+fn test_ascii_rejects_bad_indices() {
+    for text in [
+        "imod 1\nobject 1 0 0\n",                       // object index out of order
+        "imod 1\nobject -1 0 0\n",                      // negative object index
+        "imod 0\ncontour 0 0 1\n0 0 0\n",               // contour outside of an object
+        "imod 1\nobject 0 1 0\ncontour 1 0 1\n0 0 0\n", // contour out of order
+        "imod 1\nobject 0 1 0\ncontour 0 0 2\n0 0 0\n", // file ends early
+    ] {
+        let err = read_ascii(&mut Cursor::new(text.as_bytes()))
+            .expect_err("malformed ASCII must not parse");
+        assert!(
+            matches!(err, ImodError::CorruptData(_)),
+            "{text:?}: {err:?}"
+        );
+    }
 }
 
 /// Helper: build a minimal V0.1 binary byte buffer in memory.
@@ -754,8 +1119,23 @@ fn build_v01_binary(objects: &[(i32, &[&[Ipoint]])]) -> Vec<u8> {
 
 #[test]
 fn test_v01_binary_read() {
-    let pts0 = [Ipoint { x: 1.0, y: 2.0, z: 3.0 }, Ipoint { x: 4.0, y: 5.0, z: 6.0 }];
-    let pts1 = [Ipoint { x: 10.0, y: 20.0, z: 30.0 }];
+    let pts0 = [
+        Ipoint {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        },
+        Ipoint {
+            x: 4.0,
+            y: 5.0,
+            z: 6.0,
+        },
+    ];
+    let pts1 = [Ipoint {
+        x: 10.0,
+        y: 20.0,
+        z: 30.0,
+    }];
     let contours: &[&[Ipoint]] = &[&pts0, &pts1];
     let objects = &[(2i32, contours)];
     let data = build_v01_binary(objects);

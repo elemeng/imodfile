@@ -2,6 +2,7 @@ use std::io;
 
 /// Errors that can occur while reading/writing IMOD model files.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ImodError {
     /// Wraps a standard I/O error.
     #[error("i/o error: {0}")]

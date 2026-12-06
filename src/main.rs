@@ -1,93 +1,15 @@
-use std::io::{BufReader, BufWriter};
+use std::ffi::OsString;
+use std::io::{BufReader, BufWriter, Write};
+use std::path::Path;
 
-use imodfile::{read_ascii, write_ascii, write_binary, Imod, ImodError, ImodResult};
+use imodfile::{Imod, ImodError, ImodResult, read_ascii, write_ascii, write_binary};
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-
-    if args.len() < 2 || args.contains(&"--help".to_string()) || args.contains(&"-h".to_string())
-    {
-        print_usage();
-        return;
-    }
-
-    let input_path = &args[1];
-    let output_path = args.get(2).filter(|p| !p.starts_with("--"));
-    let to_ascii = args.contains(&"--ascii".to_string())
-        || args.contains(&"--to-ascii".to_string());
-    let is_ascii_input = args.contains(&"--ascii-in".to_string());
-    let dump_points = args.contains(&"--points".to_string());
-
-    // Read the model
-    let model = match read_model(input_path, is_ascii_input) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            std::process::exit(1);
-        }
-    };
-
-    // Determine actions
-    if let Some(out_path) = output_path {
-        if dump_points {
-            // Write points to output file
-            match std::fs::File::create(out_path) {
-                Ok(file) => {
-                    let mut writer = BufWriter::new(file);
-                    if let Err(e) = model.write_points(&mut writer) {
-                        eprintln!("Error writing: {}", e);
-                        std::process::exit(1);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Error creating {}: {}", out_path, e);
-                    std::process::exit(1);
-                }
-            }
-            let total: i32 = model.obj.iter().map(|o| o.cont.iter().map(|c| c.psize).sum::<i32>()).sum();
-            eprintln!("Wrote {} points", total);
-        } else {
-            // Convert: write to output file
-            let want_ascii = to_ascii
-                || out_path.ends_with(".txt")
-                || out_path.ends_with(".ascii");
-            match write_model(out_path, &model, want_ascii) {
-                Ok(()) => {
-                    eprintln!(
-                        "Wrote {} with {} objects, {} views",
-                        out_path,
-                        model.obj.len(),
-                        model.view.len()
-                    );
-                }
-                Err(e) => {
-                    eprintln!("Error writing: {}", e);
-                    std::process::exit(1);
-                }
-            }
-        }
-    } else if dump_points {
-        // Print points to stdout
-        let pts = model.to_points();
-        if pts.is_empty() {
-            eprintln!("(no points)");
-        } else {
-            print!("{}", pts);
-        }
-    } else {
-        // No output file: print summary
-        print_summary(&model);
-    }
-}
-
-fn print_usage() {
-    eprintln!(
-        r#"imodfile — IMOD model file decoder/encoder
+const USAGE: &str = r#"imodfile — IMOD model file decoder/encoder
 
 USAGE:
   imodfile <input.mod>                     # dump model info
   imodfile <input.mod> <output.mod>        # copy/convert
-  imodfile <input.mod> --ascii             # write as ASCII
+  imodfile <input.mod> --ascii             # write ASCII to stdout
   imodfile <input.mod> output.txt          # write as ASCII (.txt/.ascii)
   imodfile <input.mod> output.txt --points # save point coordinates to file
   imodfile <input.mod> --ascii-in          # read as ASCII (if extension not .txt)
@@ -97,35 +19,151 @@ FLAGS:
   --ascii, --to-ascii    write output in ASCII format
   --ascii-in             force reading input as ASCII
   --points               print all points (one per line, empty row between contours)
-  -h, --help             print this help
-"#
-    );
+  -h, --help             print this help"#;
+
+fn main() {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.is_empty() {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    }
+
+    let mut positional: Vec<&OsString> = Vec::new();
+    let mut to_ascii = false;
+    let mut ascii_in = false;
+    let mut dump_points = false;
+
+    for arg in &args {
+        match arg.to_str() {
+            Some("-h" | "--help") => {
+                println!("{USAGE}");
+                return;
+            }
+            Some("--ascii" | "--to-ascii") => to_ascii = true,
+            Some("--ascii-in") => ascii_in = true,
+            Some("--points") => dump_points = true,
+            Some(flag) if flag.starts_with('-') => {
+                eprintln!("Error: unknown flag {flag}\n\n{USAGE}");
+                std::process::exit(2);
+            }
+            // Non-UTF-8 arguments can only be paths.
+            _ => positional.push(arg),
+        }
+    }
+
+    let Some(input) = positional.first() else {
+        eprintln!("Error: missing input file\n\n{USAGE}");
+        std::process::exit(2);
+    };
+    if positional.len() > 2 {
+        eprintln!("Error: too many arguments\n\n{USAGE}");
+        std::process::exit(2);
+    }
+    let output = positional.get(1).copied();
+
+    let model = match read_model(Path::new(input), ascii_in) {
+        Ok(model) => model,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let result = match (output, dump_points) {
+        (Some(out), true) => write_points_to_file(&model, Path::new(out)),
+        (Some(out), false) => {
+            let out = Path::new(out);
+            let want_ascii = to_ascii || has_ascii_extension(out);
+            write_model(out, &model, want_ascii).map(|()| {
+                eprintln!(
+                    "Wrote {} with {} objects, {} views",
+                    out.display(),
+                    model.obj.len(),
+                    model.view.len()
+                );
+            })
+        }
+        (None, true) => {
+            let pts = model.to_points();
+            if pts.is_empty() {
+                eprintln!("(no points)");
+            } else {
+                print!("{pts}");
+            }
+            Ok(())
+        }
+        (None, false) if to_ascii => {
+            let stdout = std::io::stdout();
+            let mut writer = BufWriter::new(stdout.lock());
+            write_ascii(&mut writer, &model).and_then(|()| writer.flush().map_err(ImodError::Io))
+        }
+        (None, false) => {
+            print_summary(&model);
+            Ok(())
+        }
+    };
+
+    if let Err(e) = result {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
 }
 
-fn read_model(path: &str, force_ascii: bool) -> ImodResult<Imod> {
+fn has_ascii_extension(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("ascii"))
+}
+
+fn write_points_to_file(model: &Imod, path: &Path) -> ImodResult<()> {
+    let file = create(path)?;
+    let mut writer = BufWriter::new(file);
+    model.write_points(&mut writer)?;
+    writer.flush()?;
+    let total: usize = model
+        .obj
+        .iter()
+        .flat_map(|o| &o.cont)
+        .map(|c| c.pts.len())
+        .sum();
+    eprintln!("Wrote {total} points");
+    Ok(())
+}
+
+fn open(path: &Path) -> ImodResult<std::fs::File> {
+    std::fs::File::open(path).map_err(|e| {
+        ImodError::Io(std::io::Error::new(
+            e.kind(),
+            format!("cannot open {}: {e}", path.display()),
+        ))
+    })
+}
+
+fn create(path: &Path) -> ImodResult<std::fs::File> {
+    std::fs::File::create(path).map_err(|e| {
+        ImodError::Io(std::io::Error::new(
+            e.kind(),
+            format!("cannot create {}: {e}", path.display()),
+        ))
+    })
+}
+
+fn read_model(path: &Path, force_ascii: bool) -> ImodResult<Imod> {
     if force_ascii {
-        let file = std::fs::File::open(path).map_err(|e| {
-            ImodError::Io(std::io::Error::new(e.kind(), format!("cannot open {}: {}", path, e)))
-        })?;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(open(path)?);
         return read_ascii(&mut reader);
     }
     Imod::load(path)
 }
 
-fn write_model(path: &str, model: &Imod, ascii: bool) -> ImodResult<()> {
+fn write_model(path: &Path, model: &Imod, ascii: bool) -> ImodResult<()> {
+    let mut writer = BufWriter::new(create(path)?);
     if ascii {
-        let file = std::fs::File::create(path).map_err(|e| {
-            ImodError::Io(std::io::Error::new(e.kind(), format!("cannot create {}: {}", path, e)))
-        })?;
-        let mut writer = BufWriter::new(file);
-        write_ascii(&mut writer, model)
+        write_ascii(&mut writer, model)?;
     } else {
-        let mut file = std::fs::File::create(path).map_err(|e| {
-            ImodError::Io(std::io::Error::new(e.kind(), format!("cannot create {}: {}", path, e)))
-        })?;
-        write_binary(&mut file, model)
+        write_binary(&mut writer, model)?;
     }
+    writer.flush()?;
+    Ok(())
 }
 
 fn print_summary(model: &Imod) {
@@ -145,10 +183,7 @@ fn print_summary(model: &Imod) {
         model.xscale, model.yscale, model.zscale
     );
     println!("  Pixsize: {}", model.pixsize);
-    println!(
-        "  Angles:  {} {} {}",
-        model.alpha, model.beta, model.gamma
-    );
+    println!("  Angles:  {} {} {}", model.alpha, model.beta, model.gamma);
     println!("  Flags:   0x{:08x}", model.flags);
     println!("  Slicer angles: {}", model.slicer_angles.len());
     if let Some(ref ref_img) = model.ref_image {
@@ -161,10 +196,12 @@ fn print_summary(model: &Imod) {
 
     for (i, obj) in model.obj.iter().enumerate() {
         println!();
-        println!("  Object {}: {}", i, obj.name);
+        println!("  Object {i}: {}", obj.name);
         println!(
             "    Contours: {}  Meshes: {}  Surfsize: {}",
-            obj.contsize, obj.meshsize, obj.surfsize
+            obj.cont.len(),
+            obj.mesh.len(),
+            obj.surfsize
         );
         println!(
             "    Color: {} {} {}  trans={}",
@@ -176,42 +213,42 @@ fn print_summary(model: &Imod) {
         );
         println!("    Flags: 0x{:08x}", obj.flags);
 
-        // Count total points
-        let total_pts: i32 = obj.cont.iter().map(|c| c.psize).sum();
-        println!("    Total points: {}", total_pts);
+        let total_pts: usize = obj.cont.iter().map(|c| c.pts.len()).sum();
+        println!("    Total points: {total_pts}");
 
-        // Show first few contours
         let show = obj.cont.len().min(5);
-        for c in &obj.cont[..show] {
+        for (ci, c) in obj.cont[..show].iter().enumerate() {
             let first_z = c.pts.first().map_or(0.0, |p| p.z);
             let last_z = c.pts.last().map_or(0.0, |p| p.z);
             println!(
-                "      Contour {} pts: flags=0x{:x} time={} surf={} z_range={}..{}",
-                c.psize, c.flags, c.time, c.surf, first_z, last_z,
+                "      Contour {ci} ({} pts): flags=0x{:x} time={} surf={} z_range={}..{}",
+                c.pts.len(),
+                c.flags,
+                c.time,
+                c.surf,
+                first_z,
+                last_z,
             );
         }
-        if obj.cont.len() > 5 {
-            println!("      ... and {} more contours", obj.cont.len() - 5);
+        if obj.cont.len() > show {
+            println!("      ... and {} more contours", obj.cont.len() - show);
         }
 
-        // Show meshes
         for (mi, m) in obj.mesh.iter().enumerate() {
             println!(
-                "      Mesh {}: {} verts, {} indices, flag=0x{:x}",
-                mi, m.vsize, m.lsize, m.flag
+                "      Mesh {mi}: {} verts, {} indices, flag=0x{:x}",
+                m.vert.len(),
+                m.list.len(),
+                m.flag
             );
         }
     }
 
-    // Views
     if !model.view.is_empty() {
         println!();
         println!("  Views:");
         for (i, v) in model.view.iter().enumerate() {
-            println!(
-                "    View {}: fovy={} label='{}'",
-                i, v.fovy, v.label
-            );
+            println!("    View {i}: fovy={} label='{}'", v.fovy, v.label);
         }
     }
 }

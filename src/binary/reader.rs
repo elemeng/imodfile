@@ -11,6 +11,14 @@ use crate::chunk_ids::*;
 use crate::error::{ImodError, ImodResult};
 use crate::model::*;
 
+/// Upper bound on the bytes pre-allocated for a single read whose length comes
+/// from the file.  Larger reads stream in chunks, so a corrupt length cannot
+/// trigger a huge allocation before the data is actually present.
+const MAX_PREALLOC: usize = 64 * 1024;
+
+/// Chunk size used for streaming reads of file-declared lengths.
+const READ_CHUNK: usize = 4096;
+
 // ═════════════════════════════════════════════════════════════════════════════
 //  Helper I/O traits
 // ═════════════════════════════════════════════════════════════════════════════
@@ -47,29 +55,46 @@ trait ReadImod: Read + Seek {
     }
 
     fn read_i32s(&mut self, n: usize) -> ImodResult<Vec<i32>> {
-        let mut v = vec![0i32; n];
-        let mut buf = vec![0u8; n * 4];
-        self.read_exact(&mut buf)?;
-        for (i, chunk) in buf.chunks_exact(4).enumerate() {
-            v[i] = i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let mut v = Vec::with_capacity(n.min(MAX_PREALLOC / 4));
+        let mut buf = [0u8; READ_CHUNK];
+        let mut remaining = n;
+        while remaining > 0 {
+            let take = remaining.min(READ_CHUNK / 4);
+            self.read_exact(&mut buf[..take * 4])?;
+            for chunk in buf[..take * 4].chunks_exact(4) {
+                v.push(i32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            }
+            remaining -= take;
         }
         Ok(v)
     }
 
     fn read_f32s(&mut self, n: usize) -> ImodResult<Vec<f32>> {
-        let mut v = vec![0f32; n];
-        let mut buf = vec![0u8; n * 4];
-        self.read_exact(&mut buf)?;
-        for (i, chunk) in buf.chunks_exact(4).enumerate() {
-            v[i] = f32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let mut v = Vec::with_capacity(n.min(MAX_PREALLOC / 4));
+        let mut buf = [0u8; READ_CHUNK];
+        let mut remaining = n;
+        while remaining > 0 {
+            let take = remaining.min(READ_CHUNK / 4);
+            self.read_exact(&mut buf[..take * 4])?;
+            for chunk in buf[..take * 4].chunks_exact(4) {
+                v.push(f32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            }
+            remaining -= take;
         }
         Ok(v)
     }
 
     fn read_bytes(&mut self, n: usize) -> ImodResult<Vec<u8>> {
-        let mut buf = vec![0u8; n];
-        self.read_exact(&mut buf)?;
-        Ok(buf)
+        let mut v = Vec::with_capacity(n.min(MAX_PREALLOC));
+        let mut buf = [0u8; READ_CHUNK];
+        let mut remaining = n;
+        while remaining > 0 {
+            let take = remaining.min(READ_CHUNK);
+            self.read_exact(&mut buf[..take])?;
+            v.extend_from_slice(&buf[..take]);
+            remaining -= take;
+        }
+        Ok(v)
     }
 
     fn read_padded_string(&mut self, len: usize) -> ImodResult<String> {
@@ -89,6 +114,34 @@ trait ReadImod: Read + Seek {
 impl<T: Read + Seek> ReadImod for T {}
 
 // ═════════════════════════════════════════════════════════════════════════════
+//  Validation helpers
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// Convert a file-declared count to `usize`, rejecting negative values.
+fn count(value: i32, what: &str) -> ImodResult<usize> {
+    usize::try_from(value).map_err(|_| ImodError::CorruptData(format!("negative {what}: {value}")))
+}
+
+/// Multiply a file-declared count by a fixed stride without overflowing.
+fn stride(n: usize, factor: usize, what: &str) -> ImodResult<usize> {
+    n.checked_mul(factor)
+        .ok_or_else(|| ImodError::CorruptData(format!("{what} count {n} is too large")))
+}
+
+/// Read `n` points stored as `3 * n` big-endian floats.
+fn read_points<R: ReadImod>(reader: &mut R, n: usize, what: &str) -> ImodResult<Vec<Ipoint>> {
+    let coords = reader.read_f32s(stride(n, 3, what)?)?;
+    Ok(coords
+        .chunks_exact(3)
+        .map(|c| Ipoint {
+            x: c[0],
+            y: c[1],
+            z: c[2],
+        })
+        .collect())
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 //  Binary Reader
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -104,8 +157,19 @@ impl<T: Read + Seek> ReadImod for T {}
 ///
 /// Returns [`ImodError::InvalidMagic`] if the data does not start with
 /// `IMOD` magic bytes, [`ImodError::Io`] on read failures,
-/// or [`ImodError::CorruptData`] if the chunk structure is malformed.
+/// or [`ImodError::CorruptData`] if the chunk structure is malformed or the
+/// data ends before the `IEOF` marker.
 pub fn read_binary<R: Read + Seek>(reader: &mut R) -> ImodResult<Imod> {
+    read_binary_inner(reader).map_err(|e| match e {
+        // A file that stops mid-chunk is corrupt, not an I/O failure.
+        ImodError::Io(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+            ImodError::CorruptData("unexpected end of file".into())
+        }
+        other => other,
+    })
+}
+
+fn read_binary_inner<R: Read + Seek>(reader: &mut R) -> ImodResult<Imod> {
     let magic = reader.read_u32()?;
     if magic != ID_IMOD {
         return Err(ImodError::InvalidMagic);
@@ -147,8 +211,8 @@ fn read_v01<R: Read + Seek>(reader: &mut R) -> ImodResult<Imod> {
     };
 
     // V0.1: read n objects as V0.1 objects
-    model.obj = Vec::with_capacity(model.objsize as usize);
-    for _ in 0..model.objsize {
+    let objsize = count(model.objsize, "object count")?;
+    for _ in 0..objsize {
         let obj = read_object_v01(reader)?;
         model.obj.push(obj);
     }
@@ -178,7 +242,11 @@ fn read_object_v01<R: ReadImod>(reader: &mut R) -> ImodResult<Iobj> {
     let pdrawsize = if pdrawsize_raw < 1 { 1 } else { pdrawsize_raw };
 
     let linewidth_raw = reader.read_i32()?;
-    let linewidth = if linewidth_raw < 1 { 1 } else { linewidth_raw as u8 };
+    let linewidth = if linewidth_raw < 1 {
+        1
+    } else {
+        linewidth_raw as u8
+    };
 
     let trans = reader.read_i32()? as u8;
     let meshsize = reader.read_i32()?;
@@ -207,8 +275,8 @@ fn read_object_v01<R: ReadImod>(reader: &mut R) -> ImodResult<Iobj> {
 
     // Read contours
     if obj.contsize > 0 {
-        obj.cont = Vec::with_capacity(obj.contsize as usize);
-        for _ in 0..obj.contsize {
+        let contsize = count(obj.contsize, "contour count")?;
+        for _ in 0..contsize {
             let cont = read_contour_v01(reader)?;
             obj.cont.push(cont);
         }
@@ -234,22 +302,16 @@ fn read_contour_v01<R: ReadImod>(reader: &mut R) -> ImodResult<Icont> {
 
     let pnts_id = reader.read_u32()?;
     if pnts_id != ID_PNTS {
-        return Err(ImodError::CorruptData("expected ID_PNTS in V0.1 contour".into()));
+        return Err(ImodError::CorruptData(
+            "expected ID_PNTS in V0.1 contour".into(),
+        ));
     }
 
-    let pts = if psize > 0 {
-        let coords = reader.read_f32s((psize * 3) as usize)?;
-        coords
-            .chunks_exact(3)
-            .map(|c| Ipoint {
-                x: c[0],
-                y: c[1],
-                z: c[2],
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let pts = read_points(
+        reader,
+        count(psize, "contour point count")?,
+        "contour point",
+    )?;
 
     Ok(Icont {
         psize,
@@ -311,23 +373,28 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
         ..Imod::default()
     };
 
-    // Allocate objects
-    model.obj = Vec::with_capacity(model.objsize.max(0) as usize);
+    // Objects are pushed as their chunks arrive; the header count is only used
+    // to validate how many may appear.
+    if model.objsize < 0 {
+        return Err(ImodError::CorruptData(format!(
+            "negative object count: {}",
+            model.objsize
+        )));
+    }
 
     // Read chunks
     let mut obj_ind: i32 = -1;
     let mut cont_ind: i32 = -1;
     let mut mesh_ind: i32 = -1;
-    let mut need_cont_array = false;
-    let mut need_mesh_array = false;
+    let mut real_mesh_ind: i32 = -1;
 
     loop {
         let id = match reader.read_u32() {
             Ok(id) => id,
-            Err(ImodError::Io(ref e))
-                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
+            Err(ImodError::Io(ref e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                return Err(ImodError::CorruptData(
+                    "truncated file: missing IEOF marker".into(),
+                ));
             }
             Err(e) => return Err(e),
         };
@@ -345,8 +412,7 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
                 model.obj.push(obj);
                 cont_ind = -1;
                 mesh_ind = -1;
-                need_cont_array = true;
-                need_mesh_array = true;
+                real_mesh_ind = -1;
             }
 
             ID_OLBL => {
@@ -358,13 +424,11 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
             }
 
             ID_CONT => {
+                if obj_ind < 0 || obj_ind as usize >= model.obj.len() {
+                    return Err(ImodError::CorruptData("CONT without object".into()));
+                }
                 cont_ind += 1;
                 let obj = &mut model.obj[obj_ind as usize];
-                // Allocate contour array on first contour
-                if need_cont_array && obj.contsize > 0 {
-                    obj.cont = Vec::with_capacity(obj.contsize as usize);
-                    need_cont_array = false;
-                }
                 if cont_ind >= obj.contsize {
                     return Err(ImodError::CorruptData(format!(
                         "contour index {} out of range ({})",
@@ -395,32 +459,38 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
                 if cont_ind < 0 || cont_ind as usize >= obj.cont.len() {
                     return Err(ImodError::CorruptData("SIZE without contour".into()));
                 }
-                let psize = obj.cont[cont_ind as usize].psize as usize;
-                // Skip the size int (sub-chunk size)
-                reader.read_u32()?;
-                let sizes = if psize > 0 {
-                    Some(reader.read_f32s(psize)?)
-                } else {
-                    None
-                };
+                let psize = obj.cont[cont_ind as usize].psize;
+                // The chunk declares how many sizes follow; consume exactly that.
+                let size = reader.read_u32()?;
+                let n = (size / 4) as usize;
+                let sizes = reader.read_f32s(n)?;
+                reader.skip(size % 4)?;
+                if n != count(psize, "contour point count")? {
+                    return Err(ImodError::CorruptData(format!(
+                        "SIZE chunk holds {n} values but the contour declares {psize} points"
+                    )));
+                }
                 let obj = &mut model.obj[obj_ind as usize];
-                obj.cont[cont_ind as usize].sizes = sizes;
+                obj.cont[cont_ind as usize].sizes = if n == 0 { None } else { Some(sizes) };
             }
 
             ID_MESH => {
+                if obj_ind < 0 || obj_ind as usize >= model.obj.len() {
+                    return Err(ImodError::CorruptData("MESH without object".into()));
+                }
                 mesh_ind += 1;
                 let obj = &mut model.obj[obj_ind as usize];
-                if need_mesh_array && obj.meshsize > 0 {
-                    obj.mesh = Vec::with_capacity(obj.meshsize as usize);
-                    need_mesh_array = false;
-                }
-                if mesh_ind >= obj.meshsize {
-                    return Err(ImodError::CorruptData(format!(
-                        "mesh index {} out of range ({})",
-                        mesh_ind, obj.meshsize
-                    )));
-                }
                 let mesh = read_mesh(reader)?;
+                // The object header counts only non-thickness meshes.
+                if mesh.flag & IMOD_MESHFLAG_THICKNESS == 0 {
+                    real_mesh_ind += 1;
+                    if real_mesh_ind >= obj.meshsize {
+                        return Err(ImodError::CorruptData(format!(
+                            "mesh index {} out of range ({})",
+                            real_mesh_ind, obj.meshsize
+                        )));
+                    }
+                }
                 obj.mesh.push(mesh);
             }
 
@@ -436,8 +506,9 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
                 if obj_ind < 0 || obj_ind as usize >= model.obj.len() {
                     return Err(ImodError::CorruptData("IMAT without object".into()));
                 }
-                _ = reader.read_u32()?; // skip chunk size
-                read_material(reader, &mut model.obj[obj_ind as usize], model.flags)?;
+                let size = reader.read_u32()?;
+                let flags = model.flags;
+                read_material(reader, &mut model.obj[obj_ind as usize], flags, size)?;
             }
 
             ID_VIEW => {
@@ -448,8 +519,9 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
                 read_view_clip(reader, &mut model)?;
             }
 
-            ID_IMNX => {
-                let ref_img = read_ref_image(reader)?;
+            ID_MINX => {
+                let size = reader.read_u32()?;
+                let ref_img = read_ref_image(reader, size)?;
                 model.ref_image = Some(ref_img);
             }
 
@@ -494,8 +566,8 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
                 if obj_ind < 0 || obj_ind as usize >= model.obj.len() {
                     return Err(ImodError::CorruptData("MEPA without object".into()));
                 }
-                _ = reader.read_u32()?; // skip chunk size
-                let mp = read_mesh_params(reader)?;
+                let size = reader.read_u32()?;
+                let mp = read_mesh_params(reader, size)?;
                 model.obj[obj_ind as usize].mesh_param = Some(mp);
             }
 
@@ -504,18 +576,16 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
                     return Err(ImodError::CorruptData("SKLI without object".into()));
                 }
                 let size = reader.read_u32()?;
-                let n_ints = (size / 4) as usize;
-                let skip_list = reader.read_i32s(n_ints)?;
+                let skip_list = reader.read_f32s((size / 4) as usize)?;
+                reader.skip(size % 4)?;
                 if let Some(ref mut mp) = model.obj[obj_ind as usize].mesh_param {
                     mp.cap_skip_zlist = skip_list;
-                } else {
-                    // Skip list without mesh params — skip
                 }
             }
 
             ID_SLAN => {
-                _ = reader.read_u32()?; // skip chunk size
-                let slan = read_slicer_angles(reader)?;
+                let size = reader.read_u32()?;
+                let slan = read_slicer_angles(reader, size)?;
                 model.slicer_angles.push(slan);
             }
 
@@ -531,10 +601,7 @@ fn read_header_v02<R: Read + Seek>(reader: &mut R, _version: u32) -> ImodResult<
 
             _ => {
                 // Unknown chunk: read size and skip
-                let size = match reader.read_u32() {
-                    Ok(s) => s,
-                    Err(_) => break,
-                };
+                let size = reader.read_u32()?;
                 reader.skip(size)?;
             }
         }
@@ -578,7 +645,11 @@ fn read_object<R: ReadImod>(reader: &mut R) -> ImodResult<Iobj> {
     let symsize_raw = reader.read_u8()?;
     let symsize = if symsize_raw == 0 { 3 } else { symsize_raw };
     let linewidth2_raw = reader.read_u8()?;
-    let linewidth2 = if linewidth2_raw == 0 { 1 } else { linewidth2_raw };
+    let linewidth2 = if linewidth2_raw == 0 {
+        1
+    } else {
+        linewidth2_raw
+    };
     let linewidth = reader.read_u8()?;
     let linesty = reader.read_u8()?;
     let symflags = reader.read_u8()?;
@@ -628,17 +699,11 @@ fn read_contour<R: ReadImod>(reader: &mut R) -> ImodResult<Icont> {
         ..Icont::default()
     };
 
-    if psize > 0 {
-        let coords = reader.read_f32s((psize * 3) as usize)?;
-        cont.pts = coords
-            .chunks_exact(3)
-            .map(|c| Ipoint {
-                x: c[0],
-                y: c[1],
-                z: c[2],
-            })
-            .collect();
-    }
+    cont.pts = read_points(
+        reader,
+        count(psize, "contour point count")?,
+        "contour point",
+    )?;
 
     Ok(cont)
 }
@@ -659,97 +724,131 @@ fn read_mesh<R: ReadImod>(reader: &mut R) -> ImodResult<Imesh> {
         ..Imesh::default()
     };
 
-    if vsize > 0 {
-        let coords = reader.read_f32s((vsize * 3) as usize)?;
-        mesh.vert = coords
-            .chunks_exact(3)
-            .map(|c| Ipoint {
-                x: c[0],
-                y: c[1],
-                z: c[2],
-            })
-            .collect();
-    }
-
-    if lsize > 0 {
-        mesh.list = reader.read_i32s(lsize as usize)?;
-    }
+    mesh.vert = read_points(reader, count(vsize, "mesh vertex count")?, "mesh vertex")?;
+    mesh.list = reader.read_i32s(count(lsize, "mesh index count")?)?;
 
     Ok(mesh)
 }
 
 fn read_label<R: ReadImod>(reader: &mut R) -> ImodResult<Ilabel> {
-    // Read chunk size (but we'll read struct data directly)
-    let _chunk_size = reader.read_u32()?;
-    let nl = reader.read_i32()?; // number of labels
-    let name_len = reader.read_i32()? as usize; // padded name length
+    // The chunk declares its total size; strings inside are padded to 4 bytes.
+    let chunk_size = reader.read_u32()?;
+    let mut consumed: u32 = 0;
 
-    let name = if name_len > 0 {
-        let bytes = reader.read_bytes(name_len)?;
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        if end > 0 {
-            Some(String::from_utf8_lossy(&bytes[..end]).to_string())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let nl = count(reader.read_i32()?, "label count")?;
+    let name_len = count(reader.read_i32()?, "label name length")?;
+    consumed += 8;
 
-    let mut items = Vec::with_capacity(nl.max(0) as usize);
+    let padded_name = pad4(name_len)?;
+    let name_bytes = reader.read_bytes(padded_name)?;
+    consumed += padded_name as u32;
+    let name = trimmed_string(&name_bytes);
+
+    let mut items = Vec::new();
     for _ in 0..nl {
         let index = reader.read_i32()?;
-        let item_len = reader.read_i32()? as usize;
-        let bytes = reader.read_bytes(item_len)?;
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        let name_str = if end > 0 {
-            String::from_utf8_lossy(&bytes[..end]).to_string()
-        } else {
-            String::new()
-        };
+        let item_len = count(reader.read_i32()?, "label item length")?;
+        let padded_item = pad4(item_len)?;
+        let bytes = reader.read_bytes(padded_item)?;
+        consumed += 8 + padded_item as u32;
         items.push(IlabelItem {
-            name: name_str,
+            name: trimmed_string(&bytes).unwrap_or_default(),
             index,
         });
     }
 
-    Ok(Ilabel {
-        name,
-        items,
-    })
+    if chunk_size > consumed {
+        reader.skip(chunk_size - consumed)?;
+    }
+
+    Ok(Ilabel { name, items })
+}
+
+/// Round a file-declared string length up to the 4-byte boundary used on disk.
+fn pad4(len: usize) -> ImodResult<usize> {
+    len.checked_add(3)
+        .map(|n| n & !3)
+        .ok_or_else(|| ImodError::CorruptData(format!("string length {len} is too large")))
+}
+
+/// Decode a NUL-terminated, 4-byte-padded string field.
+fn trimmed_string(bytes: &[u8]) -> Option<String> {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if end == 0 {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&bytes[..end]).to_string())
+    }
+}
+
+/// Read a `CLIP` or `MCLP` payload: a 4-byte header followed by `n` planes.
+///
+/// The number of planes comes from the chunk size, not from `count`, which old
+/// files store as 0 when a single turned-off plane was written.
+fn read_clip_header<R: ReadImod>(
+    reader: &mut R,
+    size: i32,
+    what: &str,
+) -> ImodResult<(IclipPlanes, usize)> {
+    if size < SIZE_CLIP_HEADER as i32 {
+        return Err(ImodError::CorruptData(format!(
+            "{what} chunk too small: {size} bytes"
+        )));
+    }
+
+    let clips = IclipPlanes {
+        count: reader.read_u8()? as i32,
+        flags: reader.read_u8()? as u32,
+        trans: reader.read_u8()? as u32,
+        plane: reader.read_u8()? as u32,
+        ..IclipPlanes::default()
+    };
+
+    let planes = (size - SIZE_CLIP_HEADER as i32) / SIZE_CLIP_PLANE as i32;
+    if planes < 0 || planes as usize > IMOD_CLIPSIZE {
+        return Err(ImodError::CorruptData(format!(
+            "{what} chunk declares {planes} clip planes (max {IMOD_CLIPSIZE})"
+        )));
+    }
+
+    Ok((clips, planes as usize))
+}
+
+/// Fill `clips` from `n` interleaved normal/point triplets.
+fn read_clip_planes_into<R: ReadImod>(
+    reader: &mut R,
+    clips: &mut IclipPlanes,
+    n: usize,
+) -> ImodResult<()> {
+    let norm_data = reader.read_f32s(n * 3)?;
+    let pt_data = reader.read_f32s(n * 3)?;
+    for (i, (norm, pt)) in norm_data
+        .chunks_exact(3)
+        .zip(pt_data.chunks_exact(3))
+        .enumerate()
+    {
+        clips.normal[i] = Ipoint {
+            x: norm[0],
+            y: norm[1],
+            z: norm[2],
+        };
+        clips.point[i] = Ipoint {
+            x: pt[0],
+            y: pt[1],
+            z: pt[2],
+        };
+    }
+    Ok(())
 }
 
 fn read_clip_planes<R: ReadImod>(reader: &mut R, flags: u32) -> ImodResult<IclipPlanes> {
-    let mut clips = IclipPlanes::default();
+    let size = reader.read_i32()?;
+    let (mut clips, n) = read_clip_header(reader, size, "CLIP")?;
+    read_clip_planes_into(reader, &mut clips, n)?;
 
-    let _size = reader.read_i32()?;
-    // Read count (1 byte) + flags (3 bytes)
-    clips.count = reader.read_u8()? as i32;
-    let flag_bytes = reader.read_bytes(3)?;
-    clips.flags = u32::from_le_bytes([flag_bytes[0], flag_bytes[1], flag_bytes[2], 0]);
-
-    // Read normals and points
-    if clips.count > 0 && clips.count <= IMOD_CLIPSIZE as i32 {
-        let n = clips.count as usize;
-        let norm_data = reader.read_f32s(n * 3)?;
-        let pt_data = reader.read_f32s(n * 3)?;
-
-        clips.normal = norm_data
-            .chunks_exact(3)
-            .map(|c| Ipoint {
-                x: c[0],
-                y: c[1],
-                z: c[2],
-            })
-            .collect();
-        clips.point = pt_data
-            .chunks_exact(3)
-            .map(|c| Ipoint {
-                x: c[0],
-                y: c[1],
-                z: c[2],
-            })
-            .collect();
+    let consumed = SIZE_CLIP_HEADER as i32 + SIZE_CLIP_PLANE as i32 * n as i32;
+    if size > consumed {
+        reader.skip((size - consumed) as u32)?;
     }
 
     // Fix count for older files (matching C imodClipsFixCount)
@@ -771,7 +870,18 @@ fn read_clip_planes<R: ReadImod>(reader: &mut R, flags: u32) -> ImodResult<Iclip
     Ok(clips)
 }
 
-fn read_material<R: ReadImod>(reader: &mut R, obj: &mut Iobj, flags: u32) -> ImodResult<()> {
+fn read_material<R: ReadImod>(
+    reader: &mut R,
+    obj: &mut Iobj,
+    flags: u32,
+    size: u32,
+) -> ImodResult<()> {
+    if size < SIZE_IMAT {
+        return Err(ImodError::CorruptData(format!(
+            "IMAT chunk too small: {size} bytes"
+        )));
+    }
+
     if flags & IMODF_MAT1_IS_BYTES != 0 {
         // 4 bytes: ambient, diffuse, specular, shininess
         obj.ambient = reader.read_u8()?;
@@ -804,6 +914,8 @@ fn read_material<R: ReadImod>(reader: &mut R, obj: &mut Iobj, flags: u32) -> Imo
         obj.fillblue = fillblue as u8;
     }
 
+    reader.skip(size - SIZE_IMAT)?;
+
     if (flags & IMODF_HAS_MESH_THICK) == 0 {
         obj.mesh_thickness = 0;
     }
@@ -811,16 +923,27 @@ fn read_material<R: ReadImod>(reader: &mut R, obj: &mut Iobj, flags: u32) -> Imo
     Ok(())
 }
 
-fn read_mesh_params<R: ReadImod>(reader: &mut R) -> ImodResult<ImeshParams> {
+fn read_mesh_params<R: ReadImod>(reader: &mut R, size: u32) -> ImodResult<ImeshParams> {
+    if size < SIZE_MEPA {
+        return Err(ImodError::CorruptData(format!(
+            "MEPA chunk too small: {size} bytes"
+        )));
+    }
     let mut mp = ImeshParams::default();
     let flags = reader.read_i32s(9)?;
     mp.flags.copy_from_slice(&flags);
     let overlap = reader.read_f32s(10)?;
     mp.overlap.copy_from_slice(&overlap);
+    reader.skip(size - SIZE_MEPA)?;
     Ok(mp)
 }
 
-fn read_slicer_angles<R: ReadImod>(reader: &mut R) -> ImodResult<SlicerAngles> {
+fn read_slicer_angles<R: ReadImod>(reader: &mut R, size: u32) -> ImodResult<SlicerAngles> {
+    if size < SIZE_SLAN {
+        return Err(ImodError::CorruptData(format!(
+            "SLAN chunk too small: {size} bytes"
+        )));
+    }
     let time = reader.read_i32()?;
     let floats = reader.read_f32s(6)?;
     let mut slan = SlicerAngles {
@@ -834,119 +957,103 @@ fn read_slicer_angles<R: ReadImod>(reader: &mut R) -> ImodResult<SlicerAngles> {
         z: floats[5],
     };
     slan.label = reader.read_padded_string(ANGLE_STRSIZE)?;
+    reader.skip(size - SIZE_SLAN)?;
     Ok(slan)
 }
 
+/// Read a `VIEW` chunk.  A 4-byte chunk only carries the current-view index
+/// (`cview`); anything larger holds a full view record.
 fn read_view<R: ReadImod>(reader: &mut R, model: &mut Imod) -> ImodResult<()> {
     let lbuf = reader.read_i32()?;
+    if lbuf < 0 {
+        return Err(ImodError::CorruptData(format!(
+            "negative VIEW chunk size: {lbuf}"
+        )));
+    }
 
     // Only cview stored (4-byte chunk)
     if lbuf == 4 {
         model.cview = reader.read_i32()?;
-        if model.view.is_empty() {
-            model.view.push(Iview::default());
-            model.viewsize = 1;
-        }
         return Ok(());
     }
 
     let mut view = Iview::default();
-    let mut bytes_read: i32 = 0;
+    let mut consumed: i32 = 0;
 
     // The C code writes 30 floats (fovy through mat[]), then world + label,
-    // then 5 floats (dcstart..plax), then optional objview data.
-    // Sections are read based on lbuf thresholds.
+    // then 5 floats (dcstart..plax), then optional objview data.  Each section
+    // is only read when the chunk actually holds it.
 
     // Section 1: core fields (fovy, rad, aspect, cnear, cfar, rot, trans, scale) — 14 floats
-    if lbuf >= 56 {
+    if lbuf - consumed >= 56 {
         let core = reader.read_f32s(14)?;
         view.fovy = core[0];
         view.rad = core[1];
         view.aspect = core[2];
         view.cnear = core[3];
         view.cfar = core[4];
-        view.rot = Ipoint { x: core[5], y: core[6], z: core[7] };
-        view.trans = Ipoint { x: core[8], y: core[9], z: core[10] };
-        view.scale = Ipoint { x: core[11], y: core[12], z: core[13] };
-        bytes_read += 56;
+        view.rot = Ipoint {
+            x: core[5],
+            y: core[6],
+            z: core[7],
+        };
+        view.trans = Ipoint {
+            x: core[8],
+            y: core[9],
+            z: core[10],
+        };
+        view.scale = Ipoint {
+            x: core[11],
+            y: core[12],
+            z: core[13],
+        };
+        consumed += 56;
     }
 
-    // Section 2: mat[16] (64), world (4), label (128) = 196 bytes total
-    if lbuf >= 156 {
+    // Section 2: mat[16] (64), world (4), label (VIEW_STRSIZE)
+    let section2 = 64 + 4 + VIEW_STRSIZE as i32;
+    if lbuf - consumed >= section2 {
         let mat = reader.read_f32s(16)?;
         view.mat.copy_from_slice(&mat);
         view.world = reader.read_u32()?;
         view.label = reader.read_padded_string(VIEW_STRSIZE)?;
-        bytes_read += 196;
+        consumed += section2;
     }
 
     // Section 3: dcstart, dcend, lightx, lighty, plax — 5 floats
-    if lbuf >= 176 {
+    if lbuf - consumed >= 20 {
         let extras = reader.read_f32s(5)?;
         view.dcstart = extras[0];
         view.dcend = extras[1];
         view.lightx = extras[2];
         view.lighty = extras[3];
         view.plax = extras[4];
-        bytes_read += 20;
+        consumed += 20;
     }
 
-    // Section 4: object view data
-    if lbuf >= 180 {
+    // Section 4: object view data, kept as raw bytes
+    if lbuf - consumed >= 8 {
         let objvsize = reader.read_i32()?;
         let bytes_objv = reader.read_i32()?;
-        bytes_read += 8;
-        if objvsize > 0 {
-            let bytes_missing = BYTES_PER_OBJVIEW - (if objvsize > 0 { bytes_objv / objvsize } else { 0 });
-            for _ in 0..objvsize {
-                // Read individual object view data
-                let _flags = reader.read_u32()?;
-                let _red = reader.read_f32()?;
-                let _green = reader.read_f32()?;
-                let _blue = reader.read_f32()?;
-                let _pdrawsize = reader.read_i32()?;
-                let _linewidth = reader.read_u8()?;
-                let _linesty = reader.read_u8()?;
-                let _trans = reader.read_u8()?;
-                let _clips_count = reader.read_u8()?;
-                let _clips_flags = reader.read_u8()?;
-                let _clips_trans = reader.read_u8()?;
-                let _clips_plane = reader.read_u8()?;
-                let _clips_normal = reader.read_f32s(3)?;
-                let _clips_point = reader.read_f32s(3)?;
-                let _ambient = reader.read_u8()?;
-                let _diffuse = reader.read_u8()?;
-                let _specular = reader.read_u8()?;
-                let _shininess = reader.read_u8()?;
-                let _fillred = reader.read_u8()?;
-                let _fillgreen = reader.read_u8()?;
-                let _fillblue = reader.read_u8()?;
-                let _quality = reader.read_u8()?;
-                let _mat2 = reader.read_i32()?;
-                let _valblack = reader.read_u8()?;
-                let _valwhite = reader.read_u8()?;
-                let _matflags2 = reader.read_u8()?;
-                let _mat3b3 = reader.read_u8()?;
-                // Additional clip planes
-                if bytes_missing <= 0 {
-                    for _ in 1..IMOD_CLIPSIZE {
-                        let _nx = reader.read_f32()?; let _ny = reader.read_f32()?; let _nz = reader.read_f32()?;
-                        let _px = reader.read_f32()?; let _py = reader.read_f32()?; let _pz = reader.read_f32()?;
-                    }
-                }
-                // Skip any extra bytes per objview
-                if bytes_missing < 0 {
-                    reader.skip((-bytes_missing) as u32)?;
-                }
-                bytes_read += 67;
-            }
+        consumed += 8;
+        if objvsize < 0 || bytes_objv < 0 {
+            return Err(ImodError::CorruptData(format!(
+                "invalid VIEW object-view header: objvsize={objvsize}, bytes={bytes_objv}"
+            )));
         }
+        if bytes_objv > lbuf - consumed {
+            return Err(ImodError::CorruptData(format!(
+                "VIEW object-view data ({bytes_objv} bytes) exceeds the chunk"
+            )));
+        }
+        view.objvsize = objvsize;
+        view.objview = reader.read_bytes(bytes_objv as usize)?;
+        consumed += bytes_objv;
     }
 
     // Skip any remaining unread data in the chunk
-    let remaining = lbuf - bytes_read;
-    if remaining > 0 {
-        reader.skip(remaining as u32)?;
+    if lbuf > consumed {
+        reader.skip((lbuf - consumed) as u32)?;
     }
 
     model.view.push(view);
@@ -956,82 +1063,68 @@ fn read_view<R: ReadImod>(reader: &mut R, model: &mut Imod) -> ImodResult<()> {
 }
 
 fn read_view_clip<R: ReadImod>(reader: &mut R, model: &mut Imod) -> ImodResult<()> {
-    let _size = reader.read_i32()?;
-    let count = reader.read_i32()?;
-    let flags = reader.read_u32()?;
-    let trans = reader.read_u32()?;
-    let plane = reader.read_u32()?;
+    let size = reader.read_i32()?;
+    let (mut clips, n) = read_clip_header(reader, size, "MCLP")?;
 
-    if !model.view.is_empty() {
-        let last_idx = model.view.len() - 1;
-        let view = &mut model.view[last_idx];
-        view.clips.count = count;
-        view.clips.flags = flags;
-        view.clips.trans = trans;
-        view.clips.plane = plane;
-        if count > 0 {
-            let n = count.min(IMOD_CLIPSIZE as i32) as usize;
-            let norm_data = reader.read_f32s(n * 3)?;
-            let pt_data = reader.read_f32s(n * 3)?;
-            for i in 0..n {
-                view.clips.normal[i] = Ipoint {
-                    x: norm_data[i * 3],
-                    y: norm_data[i * 3 + 1],
-                    z: norm_data[i * 3 + 2],
-                };
-                view.clips.point[i] = Ipoint {
-                    x: pt_data[i * 3],
-                    y: pt_data[i * 3 + 1],
-                    z: pt_data[i * 3 + 2],
-                };
-            }
-        }
+    // Always consume the planes so the chunk stays aligned even when there is
+    // no view to attach them to.
+    read_clip_planes_into(reader, &mut clips, n)?;
+
+    if let Some(view) = model.view.last_mut() {
+        view.clips = clips;
+    }
+
+    let consumed = SIZE_CLIP_HEADER as i32 + SIZE_CLIP_PLANE as i32 * n as i32;
+    if size > consumed {
+        reader.skip((size - consumed) as u32)?;
     }
 
     Ok(())
 }
 
-fn read_ref_image<R: ReadImod>(reader: &mut R) -> ImodResult<IrefImage> {
-    let _size = reader.read_i32()?;
-    let mut ref_img = IrefImage::default();
-    ref_img.cscale.x = reader.read_f32()?;
-    ref_img.cscale.y = reader.read_f32()?;
-    ref_img.cscale.z = reader.read_f32()?;
-    ref_img.ctrans.x = reader.read_f32()?;
-    ref_img.ctrans.y = reader.read_f32()?;
-    ref_img.ctrans.z = reader.read_f32()?;
-    ref_img.crot.x = reader.read_f32()?;
-    ref_img.crot.y = reader.read_f32()?;
-    ref_img.crot.z = reader.read_f32()?;
-    ref_img.otrans.x = reader.read_f32()?;
-    ref_img.otrans.y = reader.read_f32()?;
-    ref_img.otrans.z = reader.read_f32()?;
-    ref_img.orot.x = reader.read_f32()?;
-    ref_img.orot.y = reader.read_f32()?;
-    ref_img.orot.z = reader.read_f32()?;
-    Ok(ref_img)
+fn read_ref_image<R: ReadImod>(reader: &mut R, size: u32) -> ImodResult<IrefImage> {
+    if size < SIZE_MINX {
+        return Err(ImodError::CorruptData(format!(
+            "MINX chunk too small: {size} bytes"
+        )));
+    }
+    let values = reader.read_f32s(18)?;
+    reader.skip(size - SIZE_MINX)?;
+    let point = |i: usize| Ipoint {
+        x: values[i],
+        y: values[i + 1],
+        z: values[i + 2],
+    };
+    Ok(IrefImage {
+        oscale: point(0),
+        otrans: point(3),
+        orot: point(6),
+        cscale: point(9),
+        ctrans: point(12),
+        crot: point(15),
+    })
 }
 
 fn read_store<R: ReadImod>(reader: &mut R) -> ImodResult<Istore> {
-    let _size = reader.read_u32()?;
+    // Store chunks hold a bare sequence of 12-byte records: the record count
+    // comes from the chunk size, there is no leading count field.
+    let size = reader.read_u32()?;
+    let n_items = (size / SIZE_STORE_ITEM) as usize;
+    reader.skip(size % SIZE_STORE_ITEM)?;
+
     let mut store = Istore::default();
-
-    // Read number of items
-    let n_items_direct = reader.read_i32()?;
-
-    if n_items_direct > 0 {
-        for _ in 0..n_items_direct {
-            let flags = reader.read_u32()?;
-            let index = reader.read_i32()?;
-            let value_f = reader.read_f32()?;
-            let value_i = reader.read_i32()?;
-            store.items.push(IstoreItem {
-                flags,
-                index,
-                value_f,
-                value_i,
-            });
-        }
+    for _ in 0..n_items {
+        let kind = reader.read_u16()?;
+        let flags = reader.read_u16()?;
+        let index = reader.read_i32()?;
+        let bits = reader.read_u32()?;
+        store.items.push(IstoreItem {
+            kind,
+            flags,
+            index,
+            value_i: bits as i32,
+            value_f: f32::from_bits(bits),
+        });
     }
 
     Ok(store)

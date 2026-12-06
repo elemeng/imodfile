@@ -1,13 +1,121 @@
 //! ASCII IMOD format reader and writer.
 //!
 //! The ASCII format uses line-oriented text.  Lines starting with `#` are
-//! comments.  The first line must start with `imod` followed by the number
-//! of objects.  Property lines set model-level and object-level values.
+//! comments and blank lines are ignored.  The first significant line must be
+//! `imod N`.  Property lines set model-level and object-level values; `object`,
+//! `contour` and `mesh` lines start data blocks whose element counts are given
+//! on the header line.
+//!
+//! ## Fields the ASCII format cannot carry
+//!
+//! The format has no encoding for stored views, slicer angles, general storage
+//! (`Istore`), labels, clipping planes, meshing parameters, `Iobj::extra`, or
+//! `Imod::csum`.  [`write_ascii`] silently drops them and [`read_ascii`] never
+//! produces them, so an ASCII round-trip loses that data.  Use the binary
+//! format when it matters.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::str::FromStr;
 
 use crate::error::{ImodError, ImodResult};
 use crate::model::*;
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Parsing helpers
+// ═════════════════════════════════════════════════════════════════════════════
+
+/// Sequential reader over the significant (non-blank, non-comment) lines.
+struct Lines<'a, R: Read> {
+    inner: std::io::Lines<BufReader<&'a mut R>>,
+    line_no: usize,
+}
+
+impl<'a, R: Read> Lines<'a, R> {
+    fn new(reader: &'a mut R) -> Self {
+        Lines {
+            inner: BufReader::new(reader).lines(),
+            line_no: 0,
+        }
+    }
+
+    /// Next significant line with its 1-based line number, or `None` at EOF.
+    fn next(&mut self) -> ImodResult<Option<(usize, String)>> {
+        for line in self.inner.by_ref() {
+            let line = line?;
+            self.line_no += 1;
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            return Ok(Some((self.line_no, trimmed.to_string())));
+        }
+        Ok(None)
+    }
+}
+
+fn corrupt<T>(line: usize, message: impl std::fmt::Display) -> ImodResult<T> {
+    Err(ImodError::CorruptData(format!("line {line}: {message}")))
+}
+
+fn parse<T: FromStr>(text: &str, line: usize, what: &str) -> ImodResult<T> {
+    text.parse::<T>()
+        .map_err(|_| ImodError::CorruptData(format!("line {line}: invalid {what}: {text:?}")))
+}
+
+fn field<'a>(parts: &'a [&'a str], index: usize, line: usize, what: &str) -> ImodResult<&'a str> {
+    match parts.get(index) {
+        Some(value) => Ok(value),
+        None => corrupt(line, format!("missing {what}")),
+    }
+}
+
+/// Parse `count` whitespace-separated numbers from a single line.
+fn parse_n<T: FromStr>(
+    parts: &[&str],
+    count: usize,
+    line: usize,
+    what: &str,
+) -> ImodResult<Vec<T>> {
+    if parts.len() < count {
+        return corrupt(
+            line,
+            format!("{what} needs {count} values, found {}", parts.len()),
+        );
+    }
+    parts[..count]
+        .iter()
+        .map(|value| parse::<T>(value, line, what))
+        .collect()
+}
+
+fn units_to_str(units: i32) -> &'static str {
+    match units {
+        3 => "km",
+        1 => "m",
+        -2 => "cm",
+        -3 => "mm",
+        -6 => "um",
+        -9 => "nm",
+        -10 => "A",
+        -12 => "pm",
+        _ => "",
+    }
+}
+
+fn str_to_units(text: &str, line: usize) -> ImodResult<i32> {
+    match text {
+        "" | "pixels" => Ok(0),
+        "km" => Ok(3),
+        "m" => Ok(1),
+        "cm" => Ok(-2),
+        "mm" => Ok(-3),
+        "um" | "micron" | "microns" => Ok(-6),
+        "nm" => Ok(-9),
+        "A" | "angstrom" | "angstroms" => Ok(-10),
+        "pm" => Ok(-12),
+        other => corrupt(line, format!("unknown units: {other:?}")),
+    }
+}
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  ASCII Reader
@@ -16,383 +124,393 @@ use crate::model::*;
 /// Read an IMOD model from ASCII format.
 ///
 /// The input is a line-oriented text format where lines starting with `#` are
-/// comments.  The first non-comment line must start with `imod` followed by
-/// the number of objects.
+/// comments.  The first significant line must be `imod` followed by the number
+/// of objects.
+///
+/// Object, contour and mesh indices must appear in ascending order starting at
+/// zero; gaps are rejected rather than padded with empty entries.
 ///
 /// For file-path convenience see [`Imod::load`].
 ///
 /// # Errors
 ///
-/// Returns [`ImodError::CorruptData`] if the file does not follow the
-/// expected structure, or [`ImodError::Io`] on read failures.
+/// Returns [`ImodError::CorruptData`] — including the offending line number —
+/// if the file does not follow the expected structure, or [`ImodError::Io`] on
+/// read failures.
 pub fn read_ascii<R: Read>(reader: &mut R) -> ImodResult<Imod> {
-    let mut lines = Vec::new();
-    for line in BufReader::new(reader).lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        lines.push(trimmed.to_string());
-    }
-
-    let mut pos = 0;
+    let mut lines = Lines::new(reader);
     let mut model = Imod::default();
 
-    // First line: "imod N"
-    if pos >= lines.len() {
-        return Err(ImodError::CorruptData("empty file".into()));
-    }
-    let first = &lines[pos];
-    if !first.starts_with("imod ") {
-        return Err(ImodError::CorruptData(format!(
-            "expected 'imod N', got: {}",
-            first
-        )));
-    }
+    let (line_no, first) = match lines.next()? {
+        Some(found) => found,
+        None => return Err(ImodError::CorruptData("empty file".into())),
+    };
     let parts: Vec<&str> = first.split_whitespace().collect();
-    if parts.len() >= 2 {
-        model.objsize = parts[1].parse().unwrap_or(0);
+    if parts.first() != Some(&"imod") {
+        return corrupt(line_no, format!("expected 'imod N', got {first:?}"));
     }
-    pos += 1;
-
-    // Pre-allocate objects
-    if model.objsize > 0 {
-        model.obj = Vec::with_capacity(model.objsize as usize);
+    if let Some(declared) = parts.get(1) {
+        let _: i32 = parse(declared, line_no, "object count")?;
     }
 
-    let mut current_obj_idx: i32 = -1;
-    let mut current_contour_idx: i32 = -1;
-    let mut current_mesh_idx: i32 = -1;
+    let mut current_obj: Option<usize> = None;
+    let mut current_cont: Option<usize> = None;
+    let mut current_mesh: Option<usize> = None;
 
-    // Parse property lines until first "object" line
-    // Properties before any object are model-level
-    while pos < lines.len() {
-        let line = &lines[pos];
-
-        if line.starts_with("object ") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let ob: i32 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let conts: i32 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let meshes: i32 = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
-            current_obj_idx = ob;
-            current_contour_idx = -1;
-            current_mesh_idx = -1;
-
-            let obj = Iobj {
-                contsize: conts,
-                meshsize: meshes,
-                cont: if conts > 0 {
-                    Vec::with_capacity(conts as usize)
-                } else {
-                    Vec::new()
-                },
-                mesh: if meshes > 0 {
-                    Vec::with_capacity(meshes as usize)
-                } else {
-                    Vec::new()
-                },
-                ..Iobj::default()
-            };
-            // Ensure we have room in model.obj
-            while (model.obj.len() as i32) <= ob {
-                model.obj.push(Iobj::default());
-            }
-            model.obj[ob as usize] = obj;
-
-            // Also grow objsize if needed
-            if ob >= model.objsize {
-                model.objsize = ob + 1;
-            }
-
-            pos += 1;
-            break;
-        }
-
-        // Parse model-level properties
-        parse_model_property(&mut model, line);
-        pos += 1;
-    }
-
-    // Parse the rest
-    while pos < lines.len() {
-        let line = &lines[pos].trim().to_string();
-
-        if line.starts_with("object ") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let ob: i32 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let conts: i32 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let meshes: i32 = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
-            current_obj_idx = ob;
-            current_contour_idx = -1;
-            current_mesh_idx = -1;
-
-            let obj = Iobj {
-                contsize: conts,
-                meshsize: meshes,
-                cont: if conts > 0 {
-                    Vec::with_capacity(conts as usize)
-                } else {
-                    Vec::new()
-                },
-                mesh: if meshes > 0 {
-                    Vec::with_capacity(meshes as usize)
-                } else {
-                    Vec::new()
-                },
-                ..Iobj::default()
-            };
-            while (model.obj.len() as i32) <= ob {
-                model.obj.push(Iobj::default());
-            }
-            model.obj[ob as usize] = obj;
-            if ob >= model.objsize {
-                model.objsize = ob + 1;
-            }
-            pos += 1;
-            continue;
-        }
-
-        if line.starts_with("contour ") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let co: i32 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let surf: i32 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let pts: i32 = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
-            current_contour_idx = co;
-
-            let mut cont = Icont {
-                surf,
-                psize: pts,
-                pts: Vec::with_capacity(pts as usize),
-                ..Icont::default()
-            };
-
-            // Read points from subsequent lines
-            pos += 1;
-            for _ in 0..pts {
-                if pos >= lines.len() {
-                    return Err(ImodError::CorruptData(
-                        "unexpected EOF in contour points".into(),
-                    ));
+    while let Some((line_no, line)) = lines.next()? {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        match parts[0] {
+            "object" => {
+                let ob = parse::<usize>(
+                    field(&parts, 1, line_no, "object index")?,
+                    line_no,
+                    "object index",
+                )?;
+                let _: i32 = parse(
+                    field(&parts, 2, line_no, "contour count")?,
+                    line_no,
+                    "contour count",
+                )?;
+                let _: i32 = parse(
+                    field(&parts, 3, line_no, "mesh count")?,
+                    line_no,
+                    "mesh count",
+                )?;
+                if ob != model.obj.len() {
+                    return corrupt(
+                        line_no,
+                        format!(
+                            "object index {ob} is out of order (expected {})",
+                            model.obj.len()
+                        ),
+                    );
                 }
-                let pt_line = &lines[pos];
-                let pt_parts: Vec<&str> = pt_line.split_whitespace().collect();
-                let x: f32 = pt_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-                let y: f32 = pt_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-                let z: f32 = pt_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-                cont.pts.push(Ipoint { x, y, z });
+                model.obj.push(Iobj::default());
+                current_obj = Some(ob);
+                current_cont = None;
+                current_mesh = None;
+            }
 
-                // Optional size
-                if pt_parts.len() >= 4 {
-                    let size: f32 = pt_parts[3].parse().unwrap_or(-1.0);
-                    if size >= 0.0 {
-                        if cont.sizes.is_none() {
-                            cont.sizes = Some(vec![-1.0; pts as usize]);
+            "contour" => {
+                let oi = match current_obj {
+                    Some(oi) => oi,
+                    None => return corrupt(line_no, "contour outside of an object"),
+                };
+                let co = parse::<usize>(
+                    field(&parts, 1, line_no, "contour index")?,
+                    line_no,
+                    "contour index",
+                )?;
+                let surf = parse::<i32>(
+                    field(&parts, 2, line_no, "surface number")?,
+                    line_no,
+                    "surface number",
+                )?;
+                let npts = parse::<usize>(
+                    field(&parts, 3, line_no, "point count")?,
+                    line_no,
+                    "point count",
+                )?;
+                if co != model.obj[oi].cont.len() {
+                    return corrupt(
+                        line_no,
+                        format!(
+                            "contour index {co} is out of order (expected {})",
+                            model.obj[oi].cont.len()
+                        ),
+                    );
+                }
+
+                let mut cont = Icont {
+                    surf,
+                    ..Icont::default()
+                };
+                let mut sizes: Option<Vec<f32>> = None;
+                for _ in 0..npts {
+                    let (pt_line_no, pt_line) = match lines.next()? {
+                        Some(found) => found,
+                        None => {
+                            return corrupt(
+                                line_no,
+                                format!(
+                                    "contour {co} declares {npts} points but the file ends early"
+                                ),
+                            );
                         }
-                        if let Some(ref mut sizes) = cont.sizes {
-                            sizes[cont.pts.len() - 1] = size;
-                        }
+                    };
+                    let pt_parts: Vec<&str> = pt_line.split_whitespace().collect();
+                    let coords = parse_n::<f32>(&pt_parts, 3, pt_line_no, "point coordinate")?;
+                    cont.pts.push(Ipoint {
+                        x: coords[0],
+                        y: coords[1],
+                        z: coords[2],
+                    });
+                    if let Some(size) = pt_parts.get(3) {
+                        let size = parse::<f32>(size, pt_line_no, "point size")?;
+                        let index = cont.pts.len() - 1;
+                        sizes.get_or_insert_with(|| vec![-1.0; npts])[index] = size;
                     }
                 }
-                pos += 1;
+                cont.psize = cont.pts.len() as i32;
+                cont.sizes = sizes;
+
+                model.obj[oi].cont.push(cont);
+                current_cont = Some(co);
+                current_mesh = None;
             }
 
-            // Add contour to current object
-            if current_obj_idx >= 0 && (current_obj_idx as usize) < model.obj.len() {
-                let obj = &mut model.obj[current_obj_idx as usize];
-                // Ensure contsize matches
-                while (obj.cont.len() as i32) <= co {
-                    obj.cont.push(Icont::default());
+            "mesh" => {
+                let oi = match current_obj {
+                    Some(oi) => oi,
+                    None => return corrupt(line_no, "mesh outside of an object"),
+                };
+                let mh = parse::<usize>(
+                    field(&parts, 1, line_no, "mesh index")?,
+                    line_no,
+                    "mesh index",
+                )?;
+                let vsize = parse::<usize>(
+                    field(&parts, 2, line_no, "vertex count")?,
+                    line_no,
+                    "vertex count",
+                )?;
+                let lsize = parse::<usize>(
+                    field(&parts, 3, line_no, "index count")?,
+                    line_no,
+                    "index count",
+                )?;
+                if mh != model.obj[oi].mesh.len() {
+                    return corrupt(
+                        line_no,
+                        format!(
+                            "mesh index {mh} is out of order (expected {})",
+                            model.obj[oi].mesh.len()
+                        ),
+                    );
                 }
-                obj.cont[co as usize] = cont;
-                // Update concurrency
-                obj.contsize = obj.cont.len() as i32;
+
+                let mut mesh = Imesh::default();
+                for _ in 0..vsize {
+                    let (v_line_no, v_line) = match lines.next()? {
+                        Some(found) => found,
+                        None => {
+                            return corrupt(
+                                line_no,
+                                format!(
+                                    "mesh {mh} declares {vsize} vertices but the file ends early"
+                                ),
+                            );
+                        }
+                    };
+                    let v_parts: Vec<&str> = v_line.split_whitespace().collect();
+                    let coords = parse_n::<f32>(&v_parts, 3, v_line_no, "vertex coordinate")?;
+                    mesh.vert.push(Ipoint {
+                        x: coords[0],
+                        y: coords[1],
+                        z: coords[2],
+                    });
+                }
+                for _ in 0..lsize {
+                    let (i_line_no, i_line) = match lines.next()? {
+                        Some(found) => found,
+                        None => {
+                            return corrupt(
+                                line_no,
+                                format!(
+                                    "mesh {mh} declares {lsize} indices but the file ends early"
+                                ),
+                            );
+                        }
+                    };
+                    mesh.list
+                        .push(parse::<i32>(i_line.trim(), i_line_no, "mesh index")?);
+                }
+                mesh.vsize = mesh.vert.len() as i32;
+                mesh.lsize = mesh.list.len() as i32;
+
+                model.obj[oi].mesh.push(mesh);
+                current_mesh = Some(mh);
+                current_cont = None;
             }
-            continue;
+
+            _ => {
+                if let Some(oi) = current_obj {
+                    parse_object_property(
+                        &mut model.obj[oi],
+                        &line,
+                        &parts,
+                        line_no,
+                        current_cont,
+                        current_mesh,
+                    )?;
+                } else {
+                    parse_model_property(&mut model, &line, &parts, line_no)?;
+                }
+            }
         }
-
-        if line.starts_with("mesh ") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            let mh: i32 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let vsize: i32 = parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let lsize: i32 = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
-            current_mesh_idx = mh;
-
-            let mut mesh = Imesh {
-                vsize,
-                lsize,
-                vert: Vec::with_capacity(vsize as usize),
-                list: Vec::with_capacity(lsize as usize),
-                ..Imesh::default()
-            };
-
-            pos += 1;
-
-            // Read vertices
-            for _ in 0..vsize {
-                if pos >= lines.len() {
-                    return Err(ImodError::CorruptData(
-                        "unexpected EOF in mesh vertices".into(),
-                    ));
-                }
-                let v_line = &lines[pos];
-                let v_parts: Vec<&str> = v_line.split_whitespace().collect();
-                let x: f32 = v_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-                let y: f32 = v_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-                let z: f32 = v_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-                mesh.vert.push(Ipoint { x, y, z });
-                pos += 1;
-            }
-
-            // Read index list
-            for _ in 0..lsize {
-                if pos >= lines.len() {
-                    return Err(ImodError::CorruptData(
-                        "unexpected EOF in mesh indices".into(),
-                    ));
-                }
-                let idx: i32 = lines[pos].trim().parse().unwrap_or(0);
-                mesh.list.push(idx);
-                pos += 1;
-            }
-
-            // Add mesh to current object
-            if current_obj_idx >= 0 && (current_obj_idx as usize) < model.obj.len() {
-                let obj = &mut model.obj[current_obj_idx as usize];
-                while (obj.mesh.len() as i32) <= mh {
-                    obj.mesh.push(Imesh::default());
-                }
-                obj.mesh[mh as usize] = mesh;
-                obj.meshsize = obj.mesh.len() as i32;
-            }
-            continue;
-        }
-
-        // Object-level property
-        if current_obj_idx >= 0 && (current_obj_idx as usize) < model.obj.len() {
-            parse_object_property(
-                &mut model.obj[current_obj_idx as usize],
-                line,
-                current_contour_idx,
-                current_mesh_idx,
-            );
-        } else {
-            parse_model_property(&mut model, line);
-        }
-
-        pos += 1;
     }
 
-    // Trim excess objects
+    for obj in &mut model.obj {
+        obj.contsize = obj.cont.len() as i32;
+        obj.meshsize = obj.mesh.len() as i32;
+    }
     model.objsize = model.obj.len() as i32;
 
     Ok(model)
 }
 
-fn parse_model_property(model: &mut Imod, line: &str) {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.is_empty() {
-        return;
-    }
-
-    match parts[0] {
-        "max" if parts.len() >= 4 => {
-            model.xmax = parts[1].parse().unwrap_or(0);
-            model.ymax = parts[2].parse().unwrap_or(0);
-            model.zmax = parts[3].parse().unwrap_or(0);
+fn parse_model_property(
+    model: &mut Imod,
+    line: &str,
+    parts: &[&str],
+    line_no: usize,
+) -> ImodResult<()> {
+    let keyword = parts[0];
+    match keyword {
+        "name" => {
+            model.name = line.strip_prefix("name").unwrap_or("").trim().to_string();
         }
-        "offsets" if parts.len() >= 4 => {
-            model.xoffset = parts[1].parse().unwrap_or(0.0);
-            model.yoffset = parts[2].parse().unwrap_or(0.0);
-            model.zoffset = parts[3].parse().unwrap_or(0.0);
+        "max" => {
+            let v = parse_n::<i32>(&parts[1..], 3, line_no, "max")?;
+            model.xmax = v[0];
+            model.ymax = v[1];
+            model.zmax = v[2];
         }
-        "angles" if parts.len() >= 4 => {
-            model.alpha = parts[1].parse().unwrap_or(0.0);
-            model.beta = parts[2].parse().unwrap_or(0.0);
-            model.gamma = parts[3].parse().unwrap_or(0.0);
+        "offsets" => {
+            let v = parse_n::<f32>(&parts[1..], 3, line_no, "offsets")?;
+            model.xoffset = v[0];
+            model.yoffset = v[1];
+            model.zoffset = v[2];
         }
-        "scale" if parts.len() >= 4 => {
-            model.xscale = parts[1].parse().unwrap_or(1.0);
-            model.yscale = parts[2].parse().unwrap_or(1.0);
-            model.zscale = parts[3].parse().unwrap_or(1.0);
+        "angles" => {
+            let v = parse_n::<f32>(&parts[1..], 3, line_no, "angles")?;
+            model.alpha = v[0];
+            model.beta = v[1];
+            model.gamma = v[2];
         }
-        "mousemode" if parts.len() >= 2 => {
-            model.mousemode = parts[1].parse().unwrap_or(0);
+        "scale" => {
+            let v = parse_n::<f32>(&parts[1..], 3, line_no, "scale")?;
+            model.xscale = v[0];
+            model.yscale = v[1];
+            model.zscale = v[2];
         }
-        "drawmode" if parts.len() >= 2 => {
-            model.drawmode = parts[1].parse().unwrap_or(0);
+        "mousemode" => {
+            model.mousemode = parse(field(parts, 1, line_no, "mousemode")?, line_no, "mousemode")?;
         }
-        "b&w_level" if parts.len() >= 2 => {
-            let bw: String = parts[1]
-                .chars()
-                .filter(|&c| c.is_ascii_digit() || c == ',')
-                .collect();
-            if let Some(comma) = bw.find(',') {
-                model.blacklevel = bw[..comma].parse().unwrap_or(0);
-                model.whitelevel = bw[comma + 1..].parse().unwrap_or(255);
-            }
+        "drawmode" => {
+            model.drawmode = parse(field(parts, 1, line_no, "drawmode")?, line_no, "drawmode")?;
         }
-        "resolution" if parts.len() >= 2 => {
-            let v: i32 = parts[1].parse().unwrap_or(3);
-            model.blacklevel = v; // Not exactly right but kept for compatibility
-        }
-        "threshold" if parts.len() >= 2 => {
-            model.blacklevel = parts[1].parse().unwrap_or(128);
-        }
-        "pixsize" if parts.len() >= 2 => {
-            model.pixsize = parts[1].parse().unwrap_or(1.0);
-        }
-        "units" if parts.len() >= 2 => {
-            model.units = match parts[1] {
-                "mm" => 1,
-                "um" => 2,
-                "nm" => 3,
-                _ => 0,
+        "b&w_level" => {
+            let rest = line.strip_prefix("b&w_level").unwrap_or("").trim();
+            let (black, white) = match rest.split_once(',') {
+                Some(pair) => pair,
+                None => return corrupt(line_no, format!("expected 'black,white', got {rest:?}")),
             };
+            model.blacklevel = parse(black.trim(), line_no, "black level")?;
+            model.whitelevel = parse(white.trim(), line_no, "white level")?;
         }
-        "flipped" if parts.len() >= 2 => {
-            let v: i32 = parts[1].parse().unwrap_or(0);
-            if v != 0 {
+        // Recognised for compatibility but not represented in the data model.
+        "resolution" | "threshold" => {
+            let _: i32 = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
+        }
+        "pixsize" => {
+            model.pixsize = parse(field(parts, 1, line_no, "pixsize")?, line_no, "pixsize")?;
+        }
+        "units" => {
+            let text = parts.get(1).copied().unwrap_or("");
+            model.units = str_to_units(text, line_no)?;
+        }
+        "flipped" => {
+            let flipped = parse::<i32>(field(parts, 1, line_no, "flipped")?, line_no, "flipped")?;
+            if flipped != 0 {
                 model.flags |= IMODF_FLIPYZ;
             } else {
                 model.flags &= !IMODF_FLIPYZ;
             }
         }
-        "currentview" if parts.len() >= 2 => {
-            model.cview = parts[1].parse().unwrap_or(0);
+        "modelflags" => {
+            model.flags = parse(
+                field(parts, 1, line_no, "modelflags")?,
+                line_no,
+                "modelflags",
+            )?;
+        }
+        "currentview" => {
+            model.cview = parse(
+                field(parts, 1, line_no, "currentview")?,
+                line_no,
+                "currentview",
+            )?;
+        }
+        "cindex" => {
+            let v = parse_n::<i32>(&parts[1..], 3, line_no, "cindex")?;
+            model.cindex = Iindex {
+                object: v[0],
+                contour: v[1],
+                point: v[2],
+            };
+        }
+        "ctime" => {
+            model.ctime = parse(field(parts, 1, line_no, "ctime")?, line_no, "ctime")?;
+        }
+        "tmax" => {
+            model.tmax = parse(field(parts, 1, line_no, "tmax")?, line_no, "tmax")?;
+        }
+        "refcurscale" | "refcurtrans" | "refcurrot" | "refoldscale" | "refoldtrans"
+        | "refoldrot" => {
+            let v = parse_n::<f32>(&parts[1..], 3, line_no, keyword)?;
+            let point = Ipoint {
+                x: v[0],
+                y: v[1],
+                z: v[2],
+            };
+            let ref_img = model.ref_image.get_or_insert_with(IrefImage::default);
+            match keyword {
+                "refcurscale" => ref_img.cscale = point,
+                "refcurtrans" => ref_img.ctrans = point,
+                "refcurrot" => ref_img.crot = point,
+                "refoldscale" => ref_img.oscale = point,
+                "refoldtrans" => ref_img.otrans = point,
+                _ => ref_img.orot = point,
+            }
         }
         _ => {}
     }
+    Ok(())
 }
 
-fn parse_object_property(obj: &mut Iobj, line: &str, cont_idx: i32, _mesh_idx: i32) {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.is_empty() {
-        return;
-    }
-
-    match parts[0] {
-        "name" if line.len() > 5 => {
-            // name: everything after first 5 chars (rest of the line minus "name ")
-            obj.name = line[5..].trim().to_string();
+fn parse_object_property(
+    obj: &mut Iobj,
+    line: &str,
+    parts: &[&str],
+    line_no: usize,
+    cont_idx: Option<usize>,
+    mesh_idx: Option<usize>,
+) -> ImodResult<()> {
+    let keyword = parts[0];
+    match keyword {
+        "name" => {
+            obj.name = line.strip_prefix("name").unwrap_or("").trim().to_string();
         }
-        "color" if parts.len() >= 5 => {
-            obj.red = parts[1].parse().unwrap_or(0.5);
-            obj.green = parts[2].parse().unwrap_or(0.5);
-            obj.blue = parts[3].parse().unwrap_or(0.5);
-            obj.trans = parts[4].parse().unwrap_or(0);
+        "color" => {
+            let v = parse_n::<f32>(&parts[1..], 3, line_no, "color")?;
+            obj.red = v[0];
+            obj.green = v[1];
+            obj.blue = v[2];
+            obj.trans = parse(
+                field(parts, 4, line_no, "transparency")?,
+                line_no,
+                "transparency",
+            )?;
         }
-        "Fillcolor" if parts.len() >= 4 => {
-            obj.fillred = parts[1].parse().unwrap_or(0);
-            obj.fillgreen = parts[2].parse().unwrap_or(0);
-            obj.fillblue = parts[3].parse().unwrap_or(0);
+        "Fillcolor" => {
+            let v = parse_n::<u8>(&parts[1..], 3, line_no, "fill colour")?;
+            obj.fillred = v[0];
+            obj.fillgreen = v[1];
+            obj.fillblue = v[2];
         }
-        "open" => {
-            obj.flags |= IMOD_OBJFLAG_OPEN;
-        }
-        "closed" => {
-            obj.flags &= !IMOD_OBJFLAG_OPEN;
-        }
+        "open" => obj.flags |= IMOD_OBJFLAG_OPEN,
+        "closed" => obj.flags &= !IMOD_OBJFLAG_OPEN,
         "fill" => obj.flags |= IMOD_OBJFLAG_FILL,
         "scattered" => obj.flags |= IMOD_OBJFLAG_SCAT,
         "insideout" => obj.flags |= IMOD_OBJFLAG_OUT,
@@ -407,91 +525,67 @@ fn parse_object_property(obj: &mut Iobj, line: &str, cont_idx: i32, _mesh_idx: i
         "usevalue" => obj.flags |= IMOD_OBJFLAG_USE_VALUE,
         "valcolor" => obj.flags |= IMOD_OBJFLAG_MCOLOR,
         "nodraw" => obj.flags |= IMOD_OBJFLAG_OFF,
-        "linewidth" if parts.len() >= 2 => {
-            obj.linewidth = parts[1].parse().unwrap_or(1);
+        "drawlabel" => obj.flags |= IMOD_OBJFLAG_DRAW_LABEL,
+        "scalewidth" => obj.flags |= IMOD_OBJFLAG_SCALE_WDTH,
+        "linewidth" => obj.linewidth = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "width2D" => obj.linewidth2 = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "symbol" => obj.symbol = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "symsize" => obj.symsize = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "symflags" => obj.symflags = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "ambient" => obj.ambient = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "diffuse" => obj.diffuse = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "specular" => obj.specular = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "shininess" => obj.shininess = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "obquality" => obj.quality = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "valblack" => obj.valblack = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "valwhite" => obj.valwhite = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "meshthick" => {
+            obj.mesh_thickness = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?
         }
-        "surfsize" if parts.len() >= 2 => {
-            obj.surfsize = parts[1].parse().unwrap_or(0);
+        "surfsize" => obj.surfsize = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "pointsize" => obj.pdrawsize = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "axis" => obj.axis = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "drawmode" => obj.drawmode = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "matflags2" => obj.matflags2 = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "mat2" => obj.mat2 = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?,
+        "contflags" => {
+            let idx = match cont_idx {
+                Some(idx) => idx,
+                None => return corrupt(line_no, "contflags outside of a contour"),
+            };
+            obj.cont[idx].flags = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
-        "pointsize" if parts.len() >= 2 => {
-            obj.pdrawsize = parts[1].parse().unwrap_or(0);
+        "conttime" => {
+            let idx = match cont_idx {
+                Some(idx) => idx,
+                None => return corrupt(line_no, "conttime outside of a contour"),
+            };
+            obj.cont[idx].time = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
-        "axis" if parts.len() >= 2 => {
-            obj.axis = parts[1].parse().unwrap_or(0);
+        "Meshflags" => {
+            let idx = match mesh_idx {
+                Some(idx) => idx,
+                None => return corrupt(line_no, "Meshflags outside of a mesh"),
+            };
+            obj.mesh[idx].flag = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
-        "width2D" if parts.len() >= 2 => {
-            obj.linewidth2 = parts[1].parse().unwrap_or(1);
+        "Meshtime" => {
+            let idx = match mesh_idx {
+                Some(idx) => idx,
+                None => return corrupt(line_no, "Meshtime outside of a mesh"),
+            };
+            obj.mesh[idx].time = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
-        "symbol" if parts.len() >= 2 => {
-            obj.symbol = parts[1].parse().unwrap_or(0);
-        }
-        "symsize" if parts.len() >= 2 => {
-            obj.symsize = parts[1].parse().unwrap_or(3);
-        }
-        "symflags" if parts.len() >= 2 => {
-            obj.symflags = parts[1].parse().unwrap_or(0);
-        }
-        "ambient" if parts.len() >= 2 => {
-            obj.ambient = parts[1].parse().unwrap_or(102);
-        }
-        "diffuse" if parts.len() >= 2 => {
-            obj.diffuse = parts[1].parse().unwrap_or(255);
-        }
-        "specular" if parts.len() >= 2 => {
-            obj.specular = parts[1].parse().unwrap_or(127);
-        }
-        "shininess" if parts.len() >= 2 => {
-            obj.shininess = parts[1].parse().unwrap_or(4);
-        }
-        "obquality" if parts.len() >= 2 => {
-            obj.quality = parts[1].parse().unwrap_or(0);
-        }
-        "valblack" if parts.len() >= 2 => {
-            obj.valblack = parts[1].parse().unwrap_or(0);
-        }
-        "valwhite" if parts.len() >= 2 => {
-            obj.valwhite = parts[1].parse().unwrap_or(255);
-        }
-        "meshthick" if parts.len() >= 2 => {
-            obj.mesh_thickness = parts[1].parse().unwrap_or(0);
-        }
-        "matflags2" if parts.len() >= 2 => {
-            obj.matflags2 = parts[1].parse().unwrap_or(0);
-        }
-        "contflags" if parts.len() >= 2 && cont_idx >= 0 => {
-            let idx = cont_idx as usize;
-            if idx < obj.cont.len() {
-                let val: u32 = parts[1].parse().unwrap_or(0);
-                obj.cont[idx].flags = val;
-            }
-        }
-        "conttime" if parts.len() >= 2 && cont_idx >= 0 => {
-            let idx = cont_idx as usize;
-            if idx < obj.cont.len() {
-                obj.cont[idx].time = parts[1].parse().unwrap_or(0);
-            }
-        }
-        "Meshflags" if parts.len() >= 2 && _mesh_idx >= 0 => {
-            let idx = _mesh_idx as usize;
-            if idx < obj.mesh.len() {
-                let val: u32 = parts[1].parse().unwrap_or(0);
-                obj.mesh[idx].flag = val;
-            }
-        }
-        "Meshtime" if parts.len() >= 2 && _mesh_idx >= 0 => {
-            let idx = _mesh_idx as usize;
-            if idx < obj.mesh.len() {
-                obj.mesh[idx].time = parts[1].parse().unwrap_or(0);
-            }
-        }
-        "Meshsurf" if parts.len() >= 2 && _mesh_idx >= 0 => {
-            let idx = _mesh_idx as usize;
-            if idx < obj.mesh.len() {
-                obj.mesh[idx].surf = parts[1].parse().unwrap_or(0);
-            }
+        "Meshsurf" => {
+            let idx = match mesh_idx {
+                Some(idx) => idx,
+                None => return corrupt(line_no, "Meshsurf outside of a mesh"),
+            };
+            obj.mesh[idx].surf = parse(field(parts, 1, line_no, keyword)?, line_no, keyword)?;
         }
         _ => {}
     }
+    Ok(())
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -501,7 +595,13 @@ fn parse_object_property(obj: &mut Iobj, line: &str, cont_idx: i32, _mesh_idx: i
 /// Write an IMOD model to ASCII format.
 ///
 /// Produces a human-readable line-oriented text file with `#` comments,
-/// object headers, contour point lists, and mesh data.
+/// object headers, contour point lists, and mesh data.  Every count written is
+/// derived from the corresponding vector, so the file stays self-consistent
+/// even when the cached `*size` fields are stale.
+///
+/// Stored views, slicer angles, general storage, labels, clipping planes,
+/// meshing parameters, `Iobj::extra` and `Imod::csum` have no ASCII encoding
+/// and are dropped.
 ///
 /// For file-path convenience see [`Imod::save`] (ASCII is selected when the
 /// path ends with `.txt` or `.ascii`).
@@ -512,7 +612,8 @@ fn parse_object_property(obj: &mut Iobj, line: &str, cont_idx: i32, _mesh_idx: i
 pub fn write_ascii<W: Write>(writer: &mut W, model: &Imod) -> ImodResult<()> {
     writeln!(writer, "# imod ascii file version 2.0")?;
     writeln!(writer)?;
-    writeln!(writer, "imod {}", model.objsize)?;
+    writeln!(writer, "imod {}", model.obj.len())?;
+    writeln!(writer, "name {}", model.name)?;
     writeln!(writer, "max {} {} {}", model.xmax, model.ymax, model.zmax)?;
     writeln!(
         writer,
@@ -529,66 +630,52 @@ pub fn write_ascii<W: Write>(writer: &mut W, model: &Imod) -> ImodResult<()> {
         "scale {} {} {}",
         model.xscale, model.yscale, model.zscale
     )?;
-    writeln!(writer, "mousemode  {}", model.mousemode)?;
-    writeln!(writer, "drawmode   {}", model.drawmode)?;
+    writeln!(writer, "mousemode {}", model.mousemode)?;
+    writeln!(writer, "drawmode {}", model.drawmode)?;
     writeln!(
         writer,
-        "b&w_level  {},{}",
+        "b&w_level {},{}",
         model.blacklevel, model.whitelevel
     )?;
-    writeln!(writer, "pixsize    {}", model.pixsize)?;
-    let units_str = match model.units {
-        1 => "mm",
-        2 => "um",
-        3 => "nm",
-        _ => "",
-    };
-    writeln!(writer, "units      {}", units_str)?;
+    writeln!(writer, "pixsize {}", model.pixsize)?;
+    writeln!(writer, "units {}", units_to_str(model.units))?;
     writeln!(
         writer,
-        "flipped    {}",
-        if model.flags & IMODF_FLIPYZ != 0 {
-            1
-        } else {
-            0
-        }
+        "flipped {}",
+        i32::from(model.flags & IMODF_FLIPYZ != 0)
     )?;
-    writeln!(writer, "currentview  {}", model.cview)?;
+    writeln!(writer, "modelflags {}", model.flags)?;
+    writeln!(writer, "currentview {}", model.cview)?;
+    writeln!(
+        writer,
+        "cindex {} {} {}",
+        model.cindex.object, model.cindex.contour, model.cindex.point
+    )?;
+    writeln!(writer, "ctime {}", model.ctime)?;
+    writeln!(writer, "tmax {}", model.tmax)?;
 
-    // Reference image
     if let Some(ref ref_img) = model.ref_image {
-        writeln!(
-            writer,
-            "refcurscale {} {} {}",
-            ref_img.cscale.x, ref_img.cscale.y, ref_img.cscale.z
-        )?;
-        writeln!(
-            writer,
-            "refcurtrans {} {} {}",
-            ref_img.ctrans.x, ref_img.ctrans.y, ref_img.ctrans.z
-        )?;
-        if model.flags & IMODF_TILTOK != 0 {
-            writeln!(
-                writer,
-                "refcurrot {} {} {}",
-                ref_img.crot.x, ref_img.crot.y, ref_img.crot.z
-            )?;
-        }
-        if model.flags & IMODF_OTRANS_ORIGIN != 0 {
-            writeln!(
-                writer,
-                "refoldtrans {} {} {}",
-                ref_img.otrans.x, ref_img.otrans.y, ref_img.otrans.z
-            )?;
+        for (keyword, point) in [
+            ("refoldscale", ref_img.oscale),
+            ("refoldtrans", ref_img.otrans),
+            ("refoldrot", ref_img.orot),
+            ("refcurscale", ref_img.cscale),
+            ("refcurtrans", ref_img.ctrans),
+            ("refcurrot", ref_img.crot),
+        ] {
+            writeln!(writer, "{keyword} {} {} {}", point.x, point.y, point.z)?;
         }
     }
 
-    // Objects
     for (ob_idx, obj) in model.obj.iter().enumerate() {
-        let num_real = obj.mesh.iter().filter(|m| m.flag & 0x80000000 == 0).count() as i32;
-
         writeln!(writer)?;
-        writeln!(writer, "object {} {} {}", ob_idx, obj.contsize, num_real)?;
+        writeln!(
+            writer,
+            "object {} {} {}",
+            ob_idx,
+            obj.cont.len(),
+            obj.mesh.len()
+        )?;
         writeln!(writer, "name {}", obj.name)?;
         writeln!(
             writer,
@@ -604,82 +691,64 @@ pub fn write_ascii<W: Write>(writer: &mut W, model: &Imod) -> ImodResult<()> {
             )?;
         }
 
-        // Flags
-        if obj.flags & IMOD_OBJFLAG_OPEN != 0 {
-            writeln!(writer, "open")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_SCAT != 0 {
-            writeln!(writer, "scattered")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_OFF != 0 {
-            writeln!(writer, "nodraw")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_OUT != 0 {
-            writeln!(writer, "insideout")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_FILL != 0 {
-            writeln!(writer, "fill")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_MESH != 0 {
-            writeln!(writer, "drawmesh")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_NOLINE != 0 {
-            writeln!(writer, "nolines")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_TWO_SIDE != 0 {
-            writeln!(writer, "bothsides")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_FCOLOR != 0 {
-            writeln!(writer, "usefill")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_FCOLOR_PNT != 0 {
-            writeln!(writer, "pntusefill")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_PNT_ON_SEC != 0 {
-            writeln!(writer, "pntonsec")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_ANTI_ALIAS != 0 {
-            writeln!(writer, "antialias")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_TIME != 0 {
-            writeln!(writer, "hastimes")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_USE_VALUE != 0 {
-            writeln!(writer, "usevalue")?;
-        }
-        if obj.flags & IMOD_OBJFLAG_MCOLOR != 0 {
-            writeln!(writer, "valcolor")?;
+        for (flag, keyword) in [
+            (IMOD_OBJFLAG_OPEN, "open"),
+            (IMOD_OBJFLAG_SCAT, "scattered"),
+            (IMOD_OBJFLAG_OFF, "nodraw"),
+            (IMOD_OBJFLAG_OUT, "insideout"),
+            (IMOD_OBJFLAG_FILL, "fill"),
+            (IMOD_OBJFLAG_MESH, "drawmesh"),
+            (IMOD_OBJFLAG_NOLINE, "nolines"),
+            (IMOD_OBJFLAG_TWO_SIDE, "bothsides"),
+            (IMOD_OBJFLAG_FCOLOR, "usefill"),
+            (IMOD_OBJFLAG_FCOLOR_PNT, "pntusefill"),
+            (IMOD_OBJFLAG_PNT_ON_SEC, "pntonsec"),
+            (IMOD_OBJFLAG_ANTI_ALIAS, "antialias"),
+            (IMOD_OBJFLAG_TIME, "hastimes"),
+            (IMOD_OBJFLAG_USE_VALUE, "usevalue"),
+            (IMOD_OBJFLAG_MCOLOR, "valcolor"),
+            (IMOD_OBJFLAG_DRAW_LABEL, "drawlabel"),
+            (IMOD_OBJFLAG_SCALE_WDTH, "scalewidth"),
+        ] {
+            if obj.flags & flag != 0 {
+                writeln!(writer, "{keyword}")?;
+            }
         }
 
         writeln!(writer, "linewidth {}", obj.linewidth)?;
-        writeln!(writer, "surfsize  {}", obj.surfsize)?;
+        writeln!(writer, "surfsize {}", obj.surfsize)?;
         writeln!(writer, "pointsize {}", obj.pdrawsize)?;
-        writeln!(writer, "axis      {}", obj.axis)?;
-        writeln!(writer, "drawmode  {}", obj.drawmode)?;
-        writeln!(writer, "width2D   {}", obj.linewidth2)?;
-        writeln!(writer, "symbol    {}", obj.symbol)?;
-        writeln!(writer, "symsize   {}", obj.symsize)?;
-        writeln!(writer, "symflags  {}", obj.symflags)?;
-        writeln!(writer, "ambient   {}", obj.ambient)?;
-        writeln!(writer, "diffuse   {}", obj.diffuse)?;
-        writeln!(writer, "specular  {}", obj.specular)?;
+        writeln!(writer, "axis {}", obj.axis)?;
+        writeln!(writer, "drawmode {}", obj.drawmode)?;
+        writeln!(writer, "width2D {}", obj.linewidth2)?;
+        writeln!(writer, "symbol {}", obj.symbol)?;
+        writeln!(writer, "symsize {}", obj.symsize)?;
+        writeln!(writer, "symflags {}", obj.symflags)?;
+        writeln!(writer, "ambient {}", obj.ambient)?;
+        writeln!(writer, "diffuse {}", obj.diffuse)?;
+        writeln!(writer, "specular {}", obj.specular)?;
         writeln!(writer, "shininess {}", obj.shininess)?;
         writeln!(writer, "obquality {}", obj.quality)?;
-        writeln!(writer, "valblack  {}", obj.valblack)?;
-        writeln!(writer, "valwhite  {}", obj.valwhite)?;
+        writeln!(writer, "valblack {}", obj.valblack)?;
+        writeln!(writer, "valwhite {}", obj.valwhite)?;
         writeln!(writer, "meshthick {}", obj.mesh_thickness)?;
         writeln!(writer, "matflags2 {}", obj.matflags2)?;
+        writeln!(writer, "mat2 {}", obj.mat2)?;
 
-        // Contours
         for (co_idx, cont) in obj.cont.iter().enumerate() {
-            writeln!(writer, "contour {} {} {}", co_idx, cont.surf, cont.psize)?;
+            writeln!(
+                writer,
+                "contour {} {} {}",
+                co_idx,
+                cont.surf,
+                cont.pts.len()
+            )?;
 
-            for pt_idx in 0..cont.psize as usize {
-                let pt = &cont.pts[pt_idx];
+            for (pt_idx, pt) in cont.pts.iter().enumerate() {
                 write!(writer, "{} {} {}", pt.x, pt.y, pt.z)?;
-                if let Some(ref sizes) = cont.sizes {
-                    if pt_idx < sizes.len() && sizes[pt_idx] >= 0.0 {
-                        write!(writer, " {}", sizes[pt_idx])?;
+                if let Some(size) = cont.sizes.as_ref().and_then(|sizes| sizes.get(pt_idx)) {
+                    if *size >= 0.0 {
+                        write!(writer, " {size}")?;
                     }
                 }
                 writeln!(writer)?;
@@ -693,20 +762,20 @@ pub fn write_ascii<W: Write>(writer: &mut W, model: &Imod) -> ImodResult<()> {
             }
         }
 
-        // Meshes
-        let mut real_idx = 0;
-        for mesh in &obj.mesh {
-            if mesh.flag & 0x80000000 != 0 {
-                continue;
-            }
-            writeln!(writer, "mesh {} {} {}", real_idx, mesh.vsize, mesh.lsize)?;
-            real_idx += 1;
+        for (mesh_idx, mesh) in obj.mesh.iter().enumerate() {
+            writeln!(
+                writer,
+                "mesh {} {} {}",
+                mesh_idx,
+                mesh.vert.len(),
+                mesh.list.len()
+            )?;
 
             for pt in &mesh.vert {
                 writeln!(writer, "{} {} {}", pt.x, pt.y, pt.z)?;
             }
             for &idx in &mesh.list {
-                writeln!(writer, "{}", idx)?;
+                writeln!(writer, "{idx}")?;
             }
             if mesh.flag != 0 {
                 writeln!(writer, "Meshflags {}", mesh.flag)?;

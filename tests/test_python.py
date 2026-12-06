@@ -312,3 +312,30 @@ def test_stale_contour_handle():
     obj.remove_contour(len(obj) - 1)
     with pytest.raises(IndexError):
         _ = cont.points
+
+
+def test_object_handle_tracks_its_own_object():
+    """Removing one object must not retarget another object's handle."""
+    model = _load_test_model()
+    first = model.add_object()
+    first.name = "first"
+    second = model.add_object()
+    second.name = "second"
+
+    model.remove_object(1)  # drops "first"
+
+    with pytest.raises(IndexError):
+        _ = first.name
+    assert second.name == "second"
+
+
+def test_contour_handle_tracks_its_own_contour():
+    """Removing an earlier contour must not retarget a later handle."""
+    model = _load_test_model()
+    obj = model.objects[0]
+    last = obj.contours[-1]
+    before = last.points.copy()
+
+    obj.remove_contour(0)
+
+    np.testing.assert_array_almost_equal(last.points, before)

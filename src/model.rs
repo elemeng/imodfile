@@ -1,13 +1,13 @@
 //! Data model types mirroring the IMOD C structures.
 
-use std::io::Seek;
+use std::io::{Read, Seek, Write};
 
 use crate::chunk_ids::*;
 
 // ── Point iterator types ──
 
 /// Iterator over all points in a model, yielding `(object, contour, point, &Ipoint)`.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct ImodPointsIter<'a> {
     obj_idx: usize,
     cont_idx: usize,
@@ -24,7 +24,12 @@ impl<'a> Iterator for ImodPointsIter<'a> {
             while self.cont_idx < obj.cont.len() {
                 let cont = &obj.cont[self.cont_idx];
                 if self.pt_idx < cont.pts.len() {
-                    let item = (self.obj_idx, self.cont_idx, self.pt_idx, &cont.pts[self.pt_idx]);
+                    let item = (
+                        self.obj_idx,
+                        self.cont_idx,
+                        self.pt_idx,
+                        &cont.pts[self.pt_idx],
+                    );
                     self.pt_idx += 1;
                     return Some(item);
                 }
@@ -39,7 +44,7 @@ impl<'a> Iterator for ImodPointsIter<'a> {
 }
 
 /// Iterator over all points in an object, yielding `(contour, point, &Ipoint)`.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct IobjPointsIter<'a> {
     cont_idx: usize,
     pt_idx: usize,
@@ -218,19 +223,49 @@ pub struct Ilabel {
 
 /// A single item in the IMOD general-purpose storage system.
 ///
-/// Storage items are key–value pairs with type-flexible values
-/// (either `f32` or `i32`).  The `flags` field indicates how to interpret
-/// the payload.
+/// Each record is 12 bytes on disk: a 16-bit type, 16 bits of flags, a 4-byte
+/// `index` union and a 4-byte `value` union.  Both unions may hold an int or a
+/// float; `value_i` and `value_f` are two views of the *same* four bytes and
+/// must be kept consistent (the writers emit `value_i`'s bits).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IstoreItem {
-    /// Interpretation flags for this storage item.
-    pub flags: u32,
-    /// Application-defined index/key for this item.
+    /// Type of information (IMOD store types: 1 = colour change, 2 = fill
+    /// colour, 3 = transparency, …, 10 = general float value, 11 = min/max).
+    pub kind: u16,
+    /// 16 bits of flags describing how `index` and `value` are encoded.
+    pub flags: u16,
+    /// Index union, interpreted as an int (point/contour/surface index).
     pub index: i32,
-    /// Floating-point value (valid when `flags` indicates a float).
-    pub value_f: f32,
-    /// Integer value (valid when `flags` indicates an int).
+    /// Value union, interpreted as an int.
     pub value_i: i32,
+    /// Value union, interpreted as a float.
+    pub value_f: f32,
+}
+
+impl IstoreItem {
+    /// Build an item whose value union holds `value` as a float.
+    #[must_use]
+    pub fn float(kind: u16, flags: u16, index: i32, value: f32) -> Self {
+        IstoreItem {
+            kind,
+            flags,
+            index,
+            value_i: value.to_bits() as i32,
+            value_f: value,
+        }
+    }
+
+    /// Build an item whose value union holds `value` as an int.
+    #[must_use]
+    pub fn int(kind: u16, flags: u16, index: i32, value: i32) -> Self {
+        IstoreItem {
+            kind,
+            flags,
+            index,
+            value_i: value,
+            value_f: f32::from_bits(value as u32),
+        }
+    }
 }
 
 /// General-purpose storage container attached to a model, object, contour, or mesh.
@@ -256,7 +291,7 @@ pub struct ImeshParams {
     /// Ten overlap thresholds for mesh generation (one per axis/direction).
     pub overlap: [f32; 10],
     /// Z-levels to skip when capping the mesh.
-    pub cap_skip_zlist: Vec<i32>,
+    pub cap_skip_zlist: Vec<f32>,
 }
 
 impl Default for ImeshParams {
@@ -270,6 +305,12 @@ impl Default for ImeshParams {
 }
 
 // ── Mesh ──
+
+/// Mesh flag marking a thickness mesh.
+///
+/// Thickness meshes are stored in [`Iobj::mesh`] but are not counted by
+/// [`Iobj::meshsize`], which the binary object header uses for real meshes.
+pub const IMOD_MESHFLAG_THICKNESS: u32 = 0x8000_0000;
 
 /// A mesh: triangle/quad strips with vertex and index lists.
 ///
@@ -328,7 +369,7 @@ pub struct Icont {
     pub surf: i32,
     /// Per-point sizes for variable-width display.
     ///
-    /// When `Some`, the length must equal `psize`.  A value of `-1.0` means
+    /// When `Some`, the length must equal `pts.len()`.  A value of `-1.0` means
     /// "use default size" for that point.
     pub sizes: Option<Vec<f32>>,
     /// Optional label attached to this contour.
@@ -397,7 +438,8 @@ pub struct Iobj {
     pub mesh: Vec<Imesh>,
     /// Number of contours (should track `cont.len()`).
     pub contsize: i32,
-    /// Number of real meshes (non-thickness meshes, should track `mesh.len()`).
+    /// Number of real meshes — thickness meshes ([`IMOD_MESHFLAG_THICKNESS`])
+    /// live in `mesh` but are not counted here.
     pub meshsize: i32,
     /// Surface count for mesh subdivision.
     pub surfsize: i32,
@@ -562,23 +604,30 @@ impl Default for SlicerAngles {
 ///
 /// Used when a model is transformed relative to its original image stack
 /// (e.g. after alignment or rotation in the IMOD tilt-series workflow).
+/// Serialised as the 72-byte `MINX` chunk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrefImage {
+    /// Old scale values.  IMOD marks these as unused in the file; they are
+    /// kept only so a read/write cycle is lossless.
+    pub oscale: Ipoint,
+    /// Original translation (before alignment).
+    pub otrans: Ipoint,
+    /// Original rotation (before alignment).
+    pub orot: Ipoint,
     /// Current scale factors applied to the image relative to the reference.
     pub cscale: Ipoint,
     /// Current translation applied to the image relative to the reference.
     pub ctrans: Ipoint,
     /// Current rotation applied to the image relative to the reference.
     pub crot: Ipoint,
-    /// Original translation (before alignment).
-    pub otrans: Ipoint,
-    /// Original rotation (before alignment).
-    pub orot: Ipoint,
 }
 
 impl Default for IrefImage {
     fn default() -> Self {
         IrefImage {
+            oscale: Ipoint::default(),
+            otrans: Ipoint::default(),
+            orot: Ipoint::default(),
             cscale: Ipoint {
                 x: 1.0,
                 y: 1.0,
@@ -586,8 +635,6 @@ impl Default for IrefImage {
             },
             ctrans: Ipoint::default(),
             crot: Ipoint::default(),
-            otrans: Ipoint::default(),
-            orot: Ipoint::default(),
         }
     }
 }
@@ -774,12 +821,20 @@ pub struct Imod {
     /// Number of views (should track `view.len()`).
     pub viewsize: i32,
     /// Index of the currently selected object group.
+    ///
+    /// Not part of the binary chunk format — this value is not serialised.
     pub cur_obj_group: i32,
     /// Index of the currently selected mesh surface.
+    ///
+    /// Not part of the binary chunk format — this value is not serialised.
     pub cur_mesh_surf: i32,
     /// X/Y binning factor (for montage / large-image support).
+    ///
+    /// Not part of the binary chunk format — this value is not serialised.
     pub xybin: i32,
     /// Z binning factor.
+    ///
+    /// Not part of the binary chunk format — this value is not serialised.
     pub zbin: i32,
     /// Optional reference-image transforms.
     pub ref_image: Option<IrefImage>,
@@ -877,34 +932,43 @@ impl Imod {
     /// println!("{} objects", model.obj.len());
     /// ```
     ///
+    /// Files that do not start with the `IMOD` magic bytes — including files
+    /// shorter than four bytes — are parsed as ASCII.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::error::ImodError::Io`] if the file cannot be opened,
     /// [`crate::error::ImodError::InvalidMagic`] if the format is not recognised,
     /// or [`crate::error::ImodError::CorruptData`] if the file is truncated or malformed.
-    pub fn load(path: &str) -> crate::error::ImodResult<Self> {
+    pub fn load(path: impl AsRef<std::path::Path>) -> crate::error::ImodResult<Self> {
+        let path = path.as_ref();
         let file = std::fs::File::open(path).map_err(|e| {
             crate::error::ImodError::Io(std::io::Error::new(
                 e.kind(),
-                format!("cannot open {}: {}", path, e),
+                format!("cannot open {}: {}", path.display(), e),
             ))
         })?;
         let mut reader = std::io::BufReader::new(file);
 
-        // Try binary; fall back to ASCII on magic mismatch
-        let result = crate::binary::read_binary(&mut reader);
-        match result {
-            Ok(model) => Ok(model),
-            Err(crate::error::ImodError::InvalidMagic) => {
-                reader.rewind().map_err(crate::error::ImodError::Io)?;
-                crate::ascii::read_ascii(&mut reader)
-            }
-            Err(e) => Err(e),
+        // Peek at the magic bytes: anything that is not a binary model (including
+        // files too short to hold a magic number) is tried as ASCII.
+        let mut magic = [0u8; 4];
+        let is_binary = match reader.read_exact(&mut magic) {
+            Ok(()) => u32::from_be_bytes(magic) == ID_IMOD,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
+            Err(e) => return Err(crate::error::ImodError::Io(e)),
+        };
+        reader.rewind().map_err(crate::error::ImodError::Io)?;
+
+        if is_binary {
+            crate::binary::read_binary(&mut reader)
+        } else {
+            crate::ascii::read_ascii(&mut reader)
         }
     }
 
     /// Save model to a file path.  Uses binary format unless the path
-    /// ends with `.txt` or `.ascii` (then ASCII).
+    /// ends with `.txt` or `.ascii` (case-insensitive), then ASCII.
     ///
     /// ```no_run
     /// use imodfile::Imod;
@@ -916,19 +980,21 @@ impl Imod {
     /// # Errors
     ///
     /// Returns [`crate::error::ImodError::Io`] if the file cannot be created or written.
-    pub fn save(&self, path: &str) -> crate::error::ImodResult<()> {
+    pub fn save(&self, path: impl AsRef<std::path::Path>) -> crate::error::ImodResult<()> {
+        let path = path.as_ref();
         let file = std::fs::File::create(path).map_err(|e| {
             crate::error::ImodError::Io(std::io::Error::new(
                 e.kind(),
-                format!("cannot create {}: {}", path, e),
+                format!("cannot create {}: {}", path.display(), e),
             ))
         })?;
-        let want_ascii = path.ends_with(".txt") || path.ends_with(".ascii");
+        let want_ascii = path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("ascii")
+        });
+        let mut writer = std::io::BufWriter::new(file);
         if want_ascii {
-            let mut writer = std::io::BufWriter::new(file);
             crate::ascii::write_ascii(&mut writer, self)
         } else {
-            let mut writer = std::io::BufWriter::new(file);
             crate::binary::write_binary(&mut writer, self)
         }
     }
@@ -945,16 +1011,19 @@ impl Imod {
     /// # Errors
     ///
     /// Returns [`std::io::Error`] if the file cannot be created or written.
-    pub fn save_points(&self, path: &str) -> std::io::Result<()> {
+    pub fn save_points(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
         let file = std::fs::File::create(path)?;
         let mut writer = std::io::BufWriter::new(file);
-        self.write_points(&mut writer)
+        self.write_points(&mut writer)?;
+        writer.flush()
     }
 
     /// Return all points from all objects/contours, one point per line.
     ///
-    /// Contours are separated by an empty row.  Each line is `x y z`.
-    /// Scattered-point objects use the same format as regular contours.
+    /// Every contour is separated from the previous one by an empty row,
+    /// including the first contour of each object after the first.  Each line
+    /// is `x y z`.  Scattered-point objects use the same format as regular
+    /// contours.
     ///
     /// ```
     /// use imodfile::{Imod, Iobj, Icont, Ipoint};
@@ -979,11 +1048,13 @@ impl Imod {
     pub fn to_points(&self) -> String {
         use std::fmt::Write;
         let mut out = String::new();
+        let mut first = true;
         for obj in &self.obj {
-            for (ci, cont) in obj.cont.iter().enumerate() {
-                if ci > 0 {
+            for cont in &obj.cont {
+                if !first {
                     out.push('\n');
                 }
+                first = false;
                 for pt in &cont.pts {
                     let _ = writeln!(out, "{} {} {}", pt.x, pt.y, pt.z);
                 }
@@ -994,7 +1065,7 @@ impl Imod {
 
     /// Write all points from all objects/contours to a writer.
     ///
-    /// Contours are separated by an empty row.
+    /// Every contour is separated from the previous one by an empty row.
     ///
     /// ```
     /// use std::io::Cursor;
@@ -1013,12 +1084,18 @@ impl Imod {
     /// model.write_points(&mut Cursor::new(&mut buf)).unwrap();
     /// assert!(String::from_utf8_lossy(&buf).contains("7 8 9"));
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`std::io::Error`] if writing to `writer` fails.
     pub fn write_points<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let mut first = true;
         for obj in &self.obj {
-            for (ci, cont) in obj.cont.iter().enumerate() {
-                if ci > 0 {
+            for cont in &obj.cont {
+                if !first {
                     writeln!(writer)?;
                 }
+                first = false;
                 for pt in &cont.pts {
                     writeln!(writer, "{} {} {}", pt.x, pt.y, pt.z)?;
                 }

@@ -17,26 +17,22 @@ pub use error::{ImodError, ImodResult};
 
 // ── Data model ──
 pub use model::{
-    IclipPlanes, Icont, Iindex, Imesh, ImeshParams, Imod, Iobj,
-    IobjPointsIter, ImodPointsIter, Iplane, Ipoint, IrefImage,
-    Istore, IstoreItem, Iview, Ilabel, IlabelItem, SlicerAngles,
+    IclipPlanes, Icont, Iindex, Ilabel, IlabelItem, Imesh, ImeshParams, Imod, ImodPointsIter, Iobj,
+    IobjPointsIter, Iplane, Ipoint, IrefImage, Istore, IstoreItem, Iview, SlicerAngles,
 };
 
 // ── Model flags (IMODF_*) ──
 pub use model::{
-    IMODF_FLIPYZ, IMODF_HAS_MESH_THICK, IMODF_MAT1_IS_BYTES,
-    IMODF_MULTIPLE_CLIP, IMODF_NEW_TO_3DMOD, IMODF_OTRANS_ORIGIN,
-    IMODF_ROT90X, IMODF_TILTOK, IMODF_Z_FROM_MINUSPT5,
+    IMODF_FLIPYZ, IMODF_HAS_MESH_THICK, IMODF_MAT1_IS_BYTES, IMODF_MULTIPLE_CLIP,
+    IMODF_NEW_TO_3DMOD, IMODF_OTRANS_ORIGIN, IMODF_ROT90X, IMODF_TILTOK, IMODF_Z_FROM_MINUSPT5,
 };
 
 // ── Object flags (IMOD_OBJFLAG_*) ──
 pub use model::{
-    IMOD_OBJFLAG_ANTI_ALIAS, IMOD_OBJFLAG_DRAW_LABEL,
-    IMOD_OBJFLAG_FCOLOR, IMOD_OBJFLAG_FCOLOR_PNT,
-    IMOD_OBJFLAG_FILL, IMOD_OBJFLAG_MCOLOR, IMOD_OBJFLAG_MESH,
-    IMOD_OBJFLAG_NOLINE, IMOD_OBJFLAG_OFF, IMOD_OBJFLAG_OPEN,
-    IMOD_OBJFLAG_OUT, IMOD_OBJFLAG_PNT_ON_SEC, IMOD_OBJFLAG_SCAT,
-    IMOD_OBJFLAG_SCALE_WDTH, IMOD_OBJFLAG_TIME, IMOD_OBJFLAG_TWO_SIDE,
+    IMOD_OBJFLAG_ANTI_ALIAS, IMOD_OBJFLAG_DRAW_LABEL, IMOD_OBJFLAG_FCOLOR, IMOD_OBJFLAG_FCOLOR_PNT,
+    IMOD_OBJFLAG_FILL, IMOD_OBJFLAG_MCOLOR, IMOD_OBJFLAG_MESH, IMOD_OBJFLAG_NOLINE,
+    IMOD_OBJFLAG_OFF, IMOD_OBJFLAG_OPEN, IMOD_OBJFLAG_OUT, IMOD_OBJFLAG_PNT_ON_SEC,
+    IMOD_OBJFLAG_SCALE_WDTH, IMOD_OBJFLAG_SCAT, IMOD_OBJFLAG_TIME, IMOD_OBJFLAG_TWO_SIDE,
     IMOD_OBJFLAG_USE_VALUE,
 };
 
@@ -59,7 +55,7 @@ pub use model::{
 /// ```no_run
 /// let model = imodfile::read("model.mod").unwrap();
 /// ```
-pub fn read(path: &str) -> ImodResult<Imod> {
+pub fn read(path: impl AsRef<std::path::Path>) -> ImodResult<Imod> {
     Imod::load(path)
 }
 
@@ -85,6 +81,6 @@ pub fn read(path: &str) -> ImodResult<Imod> {
 /// let model = imodfile::read("model.mod").unwrap();
 /// imodfile::write("output.mod", &model).unwrap();
 /// ```
-pub fn write(path: &str, model: &Imod) -> ImodResult<()> {
+pub fn write(path: impl AsRef<std::path::Path>, model: &Imod) -> ImodResult<()> {
     model.save(path)
 }

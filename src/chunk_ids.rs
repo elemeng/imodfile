@@ -56,8 +56,11 @@ pub const ID_VIEW: u32 = make_id(b'V', b'I', b'E', b'W');
 /// "MCLP" — view clip planes.
 pub const ID_MCLP: u32 = make_id(b'M', b'C', b'L', b'P');
 
-/// "IMNX" — image native transform.
-pub const ID_IMNX: u32 = make_id(b'I', b'M', b'N', b'X');
+/// "MINX" — model-to-image transformation information.
+///
+/// The tag really is `MINX`; the `IMNX` spelling only appears in the C header's
+/// constant name.
+pub const ID_MINX: u32 = make_id(b'M', b'I', b'N', b'X');
 
 /// "MOST" — model general storage.
 pub const ID_MOST: u32 = make_id(b'M', b'O', b'S', b'T');
@@ -88,14 +91,26 @@ pub const ID_PNTS: u32 = make_id(b'P', b'N', b'T', b'S');
 
 // ── Size constants ──
 
-/// Base size of a clip data chunk (4 bytes of count+flags + 24 bytes for one plane).
-pub const SIZE_CLIP: u32 = 28;
+/// Size of a clip data chunk header (count, flags, trans, plane — one byte each).
+pub const SIZE_CLIP_HEADER: u32 = 4;
+
+/// Bytes per stored clip plane (a normal triplet plus a point triplet).
+pub const SIZE_CLIP_PLANE: u32 = 24;
 
 /// Size of a material data chunk (4×4 = 16 bytes).
 pub const SIZE_IMAT: u32 = 16;
 
-/// Base size of a slicer-angle data chunk (4 bytes time + 24 bytes floats + label).
-pub const SIZE_SLAN: u32 = 4 + 24 + 128; // 156
+/// Size of a meshing-parameter chunk (9 ints + 10 floats).
+pub const SIZE_MEPA: u32 = 9 * 4 + 10 * 4;
+
+/// Size of a slicer-angle data chunk (4 bytes time + 24 bytes floats + label).
+pub const SIZE_SLAN: u32 = 4 + 24 + ANGLE_STRSIZE as u32;
+
+/// Size of a reference-image (`MINX`) chunk payload: six `Ipoint`s.
+pub const SIZE_MINX: u32 = 18 * 4;
+
+/// Size of one general-storage (`MOST`/`OBST`/`COST`/`MEST`) record.
+pub const SIZE_STORE_ITEM: u32 = 12;
 
 /// String size for model name.
 pub const IMOD_STRSIZE: usize = 128;
@@ -110,10 +125,11 @@ pub const IOBJ_EXSIZE: usize = 16;
 pub const IMOD_CLIPSIZE: usize = 10;
 
 /// String size for view label.
-pub const VIEW_STRSIZE: usize = 128;
+pub const VIEW_STRSIZE: usize = 32;
 
 /// String size for slicer-angle label.
-pub const ANGLE_STRSIZE: usize = 128;
+pub const ANGLE_STRSIZE: usize = 32;
 
-/// Bytes per object view structure in view chunk.
-pub const BYTES_PER_OBJVIEW: i32 = 43 + 24 * IMOD_CLIPSIZE as i32;
+/// Size of the fixed part of a view chunk: 5 + 9 floats (56), `mat[16]` (64),
+/// `world` (4), `label` ([`VIEW_STRSIZE`]) and 5 more floats (20).
+pub const VIEW_FIXED_SIZE: u32 = 56 + 64 + 4 + VIEW_STRSIZE as u32 + 20;
